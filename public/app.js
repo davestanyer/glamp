@@ -1,4 +1,4 @@
-import { newestFirst, messageRow, letterContents } from './mailroom.js';
+import { newestFirst, messageRow, letterContents, unreadVersion, isMailUnread } from './mailroom.js';
 import { enablePush } from './push.js';
 import { deadlineMonth, monthStart, shiftDay } from './calendar.js';
 import { createMarkdownEditor, safeHref } from './vendor/editor.js';
@@ -37,6 +37,7 @@ let listVersion = 0,
 let searchTimer, toastTimer;
 let activeEditor = null;
 let activeSaveTimer = null;
+let syncEditorUnread = null;
 
 const READ_STORAGE_KEY = 'glamp:read:v1';
 function loadReadState() {
@@ -61,24 +62,18 @@ function saveReadState() {
   } catch { /* ignore storage quota or private-mode errors */ }
 }
 function isCardUnread(card) {
-  if (!card || card.archived) return false;
-  if (readState.forceUnread?.[card.id]) return true;
-  const seen = readState.seenAt?.[card.id] || '';
-  const floor = readState.allReadBefore || '';
-  const watermark = seen > floor ? seen : floor;
-  if (!watermark) return true;
-  return card.updatedAt > watermark;
+  return isMailUnread(card, readState);
 }
 function markCardRead(card) {
   if (!card?.id) return;
   if (readState.forceUnread) delete readState.forceUnread[card.id];
-  const stamp = card.updatedAt || new Date().toISOString();
+  const stamp = unreadVersion(card) || card.updatedAt || new Date().toISOString();
   const prev = readState.seenAt[card.id] || '';
   if (stamp > prev) readState.seenAt[card.id] = stamp;
   saveReadState();
 }
 function markCardUnread(card) {
-  if (!card?.id) return;
+  if (!card?.id || unreadVersion(card) === null) return;
   readState.forceUnread ??= {};
   readState.forceUnread[card.id] = true;
   saveReadState();
@@ -492,7 +487,21 @@ $('logout').addEventListener('click', async () => {
 sessionChannel?.addEventListener('message', (e) => {
   if (e.data === 'signed-out') lock('Signed out in another tab.');
 });
+let lastInboxDay = dayKey(new Date()), midnightTimer;
+function syncInboxDay() {
+  const now = new Date(), today = dayKey(now);
+  if (today !== lastInboxDay) {
+    lastInboxDay = today;
+    if (state.owner && state.view === 'inbox') render();
+    syncEditorUnread?.();
+  }
+  // Local midnight, not a fixed 24 hours: also rearm when returning from sleep.
+  const next = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1);
+  clearTimeout(midnightTimer);
+  midnightTimer = setTimeout(syncInboxDay, Math.max(1, next - now));
+}
 function recheck() {
+  if (!document.hidden) syncInboxDay();
   if (state.owner && !document.hidden) checkSession();
 }
 window.addEventListener('focus', recheck);
@@ -860,6 +869,7 @@ function letterActions(card) {
     $('mail-read-action')?.focus({ preventScroll: true });
   }, 'mail-secondary');
   readButton.id = 'mail-read-action';
+  readButton.hidden = unreadVersion(card) === null;
   actions.append(readButton, button('Open editor', () => {
     replaceCardURL(card.id, true, true);
     openCard(card.id);
@@ -1159,6 +1169,7 @@ function replaceCardURL(id, push = false, edit = false) {
 }
 let activeFlushSave = null;
 function teardownDocEditor(flush = false) {
+  syncEditorUnread = null;
   clearTimeout(activeSaveTimer);
   activeSaveTimer = null;
   const flusher = activeFlushSave;
@@ -2287,7 +2298,15 @@ function showCard(initialCard) {
     }
   };
 
+  const unreadAction = button('Mark unread', () => {
+    if (unreadVersion(card) === null) return;
+    markCardUnread(card);
+    closeDoc(true);
+    notify('Marked as unread.');
+  }, 'btn');
+  syncEditorUnread = () => { unreadAction.hidden = unreadVersion(card) === null; };
   const renderActions = () => {
+    unreadAction.hidden = unreadVersion(card) === null;
     actions.replaceChildren();
     actions.append(
       button(
@@ -2306,11 +2325,7 @@ function showCard(initialCard) {
         if (!propsPanel.hidden) propStatus.focus();
       }, 'btn'),
       button('Add image', () => images.toggleUpload(), 'btn', 'image'),
-      button('Mark unread', () => {
-        markCardUnread(card);
-        closeDoc(true);
-        notify('Marked as unread.');
-      }, 'btn'),
+      unreadAction,
       button(card.archived ? 'Restore' : 'Archive', () => archiveAction(!card.archived), 'btn', 'archive'),
       button(
         'Copy link',
@@ -2990,4 +3005,5 @@ function showEditor(card) {
   });
 }
 $('search').maxLength = 200;
+syncInboxDay();
 checkSession(true);

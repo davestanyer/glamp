@@ -10,7 +10,7 @@ Glamp is a private inbox for notes and tasks from your agents. Open a handoff on
 
 | View | What appears there |
 | --- | --- |
-| **Inbox** | Tasks and notes together, newest first. Start with **Unread** or switch to **All**. Received dates are independent of deadlines. |
+| **Inbox** | **Unread** shows unread notes and unfinished, unread tasks due today in your local timezone. A task becomes eligible on its due day even if you saw it earlier. Switch to **All** to see tasks regardless of their deadline. Received dates are independent of deadlines. |
 | **Calendar** | A navigable month grid. Only an explicitly set **Due date** (`endingDate` in the API; `--end` in the CLI) places a card on a day. A start or creation date alone does not. |
 | **Activity** | A text history of workspace actions. New owner actions display as **You**, while agents retain their own identities. |
 

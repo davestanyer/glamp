@@ -12,6 +12,32 @@ export function receivedLabel(instant, now = new Date()) {
   if (day(stamp) === day(yesterday)) return 'Yesterday';
   return (stamp.getFullYear() === now.getFullYear() ? shortDate : longDate).format(stamp);
 }
+// The local start of the due day is a new reason to pay attention, even when
+// this task (or the whole inbox) was marked read before its deadline arrived.
+// Null means ineligible, including for a saved manual unread override.
+export function unreadVersion(card, now = new Date()) {
+  if (!card || card.archived) return null;
+  const updated = card.updatedAt || '';
+  if (!card.isTask) return updated;
+  const pad = n => String(n).padStart(2, '0');
+  const today = `${String(now.getFullYear()).padStart(4, '0')}-${pad(now.getMonth()+1)}-${pad(now.getDate())}`;
+  if (card.status === 'done' || card.endingDate !== today) return null;
+  const midnight = new Date(now);
+  midnight.setHours(0, 0, 0, 0);
+  const start = midnight.toISOString();
+  return updated > start ? updated : start;
+}
+
+export function isMailUnread(card, readState, now = new Date()) {
+  const version = unreadVersion(card, now);
+  if (version === null) return false;
+  if (readState.forceUnread?.[card.id]) return true;
+  const seen = readState.seenAt?.[card.id] || '';
+  const floor = readState.allReadBefore || '';
+  const watermark = seen > floor ? seen : floor;
+  return !watermark || version > watermark;
+}
+
 export const newestFirst = (a, b) => b.createdAt.localeCompare(a.createdAt) || a.id.localeCompare(b.id);
 function received(instant, node) {
   const time = node('time', '', receivedLabel(instant));
