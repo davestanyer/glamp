@@ -1,3 +1,10 @@
+// Presentation only; the Activity API keeps its original attribution.
+export function activityActorLabel({ actor, actorRole }) {
+  if (actorRole === 'owner') return 'You';
+  if (!actor || (!actorRole && actor === 'Unknown actor')) return 'Default agent';
+  return actor;
+}
+
 // Received timestamps are instants, rendered in the reader's local timezone.
 // A deadline is a civil date, never converted from UTC midnight.
 const shortDate = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric' });

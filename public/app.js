@@ -1,4 +1,4 @@
-import { newestFirst, messageRow, letterContents, unreadVersion, isMailUnread } from './mailroom.js';
+import { activityActorLabel, newestFirst, messageRow, letterContents, unreadVersion, isMailUnread } from './mailroom.js';
 import { enablePush } from './push.js';
 import { installPullRefresh, observeInboxFit } from './pull-refresh.js';
 import { deadlineMonth, monthStart, shiftDay } from './calendar.js';
@@ -1023,7 +1023,7 @@ function activityView(events) {
       const main = node('div', 'activity-main');
       const line = node('div', 'activity-line');
       line.append(
-        node('strong', 'activity-actor', ev.actorRole === 'owner' ? 'You' : ev.actor || 'Unknown actor'),
+        node('strong', 'activity-actor', activityActorLabel(ev)),
         ' ',
         node('span', 'activity-verb', verbs[ev.type] || 'updated'),
         ' ',
