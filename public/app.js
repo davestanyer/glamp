@@ -1,5 +1,6 @@
 import { newestFirst, messageRow, letterContents, unreadVersion, isMailUnread } from './mailroom.js';
 import { enablePush } from './push.js';
+import { installPullRefresh } from './pull-refresh.js';
 import { deadlineMonth, monthStart, shiftDay } from './calendar.js';
 import { createMarkdownEditor, safeHref } from './vendor/editor.js';
 
@@ -601,12 +602,17 @@ $('filter-clear').addEventListener('click', () => {
 });
 
 // Server search feeds all card views. Activity has its own authenticated event stream.
-async function refresh() {
+async function refresh({ keepInbox = false } = {}) {
   const version = ++listVersion;
   const query = $('search').value.trim();
-  state.loaded = false;
-  state.loadError = '';
-  render();
+  const retain = keepInbox && state.loaded && state.view === 'inbox';
+  if (retain) {
+    $('mail-list').setAttribute('aria-busy', 'true');
+  } else {
+    state.loaded = false;
+    state.loadError = '';
+    render();
+  }
   try {
     const archivedParam = state.view === 'archive' ? '&archived=true' : '';
     const cardsPromise = request(`/api/cards?q=${encodeURIComponent(state.view === 'activity' ? '' : query)}${archivedParam}`);
@@ -637,8 +643,14 @@ async function refresh() {
     syncProjectOptions();
     syncAgentOptions();
     render();
+    return true;
   } catch (error) {
     if (error !== stale && version === listVersion && state.owner) {
+      if (retain) {
+        $('mail-list').setAttribute('aria-busy', 'false');
+        notify(`Inbox not refreshed. ${message(error)}`);
+        return false;
+      }
       state.cards = [];
       state.activity = [];
       state.loadError = message(error);
@@ -3004,6 +3016,24 @@ function showEditor(card) {
     }
   });
 }
+const phoneInbox = matchMedia('(max-width:819px)');
+installPullRefresh($('inbox-scroll'), {
+  enabled: () => phoneInbox.matches && state.owner && state.view === 'inbox' && !mail.opened &&
+    !$('workspace').hidden && !dialog.open && !$('account').open && (state.loaded || !!state.loadError),
+  paint(phase, progress) {
+    const indicator = $('pull-indicator');
+    indicator.hidden = phase === 'idle';
+    indicator.dataset.phase = phase;
+    indicator.style.setProperty('--pull-height', `${Math.round(progress * 32)}px`);
+    indicator.style.setProperty('--pull-angle', `${Math.round(progress * 150)}deg`);
+  },
+  async refresh() {
+    const epoch = state.epoch;
+    $('pull-status').textContent = 'Refreshing inbox…';
+    const updated = await refresh({ keepInbox:true });
+    $('pull-status').textContent = updated && epoch === state.epoch && state.view === 'inbox' ? 'Inbox refreshed.' : '';
+  },
+});
 $('search').maxLength = 200;
 syncInboxDay();
 checkSession(true);
