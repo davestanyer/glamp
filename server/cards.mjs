@@ -56,6 +56,13 @@ function headerAuthor(req) {
   if (raw === undefined || !raw.trim()) return null;
   return checkAuthor(raw, 'x-agent-name', false);
 }
+// Legacy bearer hashes authenticate an agent but have no bound name. Keep
+// editable/self-reported bylines in their existing APIs, never as audit proof.
+export function activityActor(req) {
+  if (req.role === 'owner') return { actor: 'Owner', actorRole: 'owner' };
+  if (req.role === 'agent') return { actor: req.agentName || 'Agent', actorRole: 'agent' };
+  throw new CardError(401, 'Authentication required.');
+}
 function headerProject(req) {
   const raw = req.get('x-glamp-project');
   if (raw === undefined || !raw.trim()) return null;
@@ -110,6 +117,16 @@ async function openStore() {
       dates: "to_char(starting_date, 'YYYY-MM-DD') AS starting_date, to_char(ending_date, 'YYYY-MM-DD') AS ending_date",
       table: 'glamp.cards', commentsTable: 'glamp.card_comments', profilesTable: 'glamp.agent_profiles',
       projectsTable: 'glamp.projects', tokensTable: 'glamp.agent_tokens', imagesTable: 'glamp.card_images',
+      activityTable: 'glamp.card_activity',
+      updateWithActivity(statement, params, type, { actor, actorRole }) {
+        // A writable CTE only records the revision actually won by this CAS.
+        // A failed insert rolls back the update in the same database statement.
+        const n = params.length;
+        return sql.query(`WITH changed AS (${statement}), recorded AS (
+          INSERT INTO glamp.card_activity (card_id, revision, type, actor, actor_role, created_at)
+          SELECT id, revision, $${n + 1}, $${n + 2}, $${n + 3}, updated_at FROM changed
+        ) SELECT * FROM changed`, [...params, type, actor, actorRole]);
+      },
       contains: 'strpos', now: 'statement_timestamp()', boolean: value => value,
     };
   }
@@ -128,6 +145,7 @@ async function openStore() {
     db.exec(`PRAGMA busy_timeout = 5000;
       PRAGMA foreign_keys = ON;
       PRAGMA journal_mode = WAL;
+      BEGIN IMMEDIATE;
       CREATE TABLE IF NOT EXISTS projects (
         name TEXT PRIMARY KEY CHECK (length(name) BETWEEN 1 AND 60),
         created_at TEXT NOT NULL DEFAULT (${now})
@@ -166,6 +184,17 @@ async function openStore() {
         body TEXT NOT NULL CHECK (length(body) BETWEEN 1 AND 10000),
         created_at TEXT NOT NULL DEFAULT (${now})
       ) STRICT;
+      CREATE TABLE IF NOT EXISTS card_activity (
+        card_id TEXT NOT NULL REFERENCES cards(id) ON DELETE CASCADE,
+        revision INTEGER NOT NULL CHECK (revision >= 0),
+        type TEXT NOT NULL CHECK (type IN ('card.read','card.done','card.reopened','card.updated')),
+        actor TEXT NOT NULL CHECK (length(actor) BETWEEN 1 AND 60),
+        actor_role TEXT NOT NULL CHECK (actor_role IN ('owner','agent')),
+        created_at TEXT NOT NULL DEFAULT (${now}),
+        PRIMARY KEY (card_id, revision, type),
+        CHECK (type <> 'card.read' OR actor_role = 'owner')
+      ) STRICT;
+      CREATE INDEX IF NOT EXISTS card_activity_recent_idx ON card_activity(created_at DESC, card_id);
       CREATE INDEX IF NOT EXISTS card_comments_card_created_idx ON card_comments(card_id, created_at, id);`);
     const cols = db.prepare('PRAGMA table_info(cards)').all();
     if (!cols.some(c => c.name === 'author')) {
@@ -180,16 +209,41 @@ async function openStore() {
     if (!cols.some(c => c.name === 'archived')) {
       db.exec('ALTER TABLE cards ADD COLUMN archived INTEGER NOT NULL DEFAULT 0;');
     }
+    for (const table of ['cards', 'card_comments']) {
+      const names = new Set(db.prepare(`PRAGMA table_info(${table})`).all().map(c => c.name));
+      if (!names.has('creation_actor')) db.exec(`ALTER TABLE ${table} ADD COLUMN creation_actor TEXT`);
+      if (!names.has('creation_role')) db.exec(`ALTER TABLE ${table} ADD COLUMN creation_role TEXT CHECK (creation_role IN ('owner','agent'))`);
+    }
+    db.exec('COMMIT');
     // SQLite's built-in lower() only folds ASCII.
-    db.function('lower', { deterministic: true }, s => s.toLowerCase());
+    db.function('lower', { deterministic: true }, s => s?.toLowerCase() ?? null);
   } catch (err) {
     db.close();
     throw err;
   }
+  function query(statement, params = []) {
+    const bindings = Object.fromEntries(params.map((p, i) => [`$${i + 1}`, p]));
+    return db.prepare(statement).all(bindings);
+  }
   return {
-    query(statement, params = []) {
-      const bindings = Object.fromEntries(params.map((p, i) => [`$${i + 1}`, p]));
-      return db.prepare(statement).all(bindings);
+    query,
+    activityTable: 'card_activity',
+    updateWithActivity(statement, params, type, { actor, actorRole }) {
+      // No awaits inside the transaction on the shared synchronous connection.
+      db.exec('BEGIN IMMEDIATE');
+      try {
+        const rows = query(statement, params);
+        if (rows.length) {
+          const [row] = rows;
+          query(`INSERT INTO card_activity (card_id, revision, type, actor, actor_role, created_at)
+                 VALUES ($1, $2, $3, $4, $5, $6)`, [row.id, row.revision, type, actor, actorRole, row.updated_at]);
+        }
+        db.exec('COMMIT');
+        return rows;
+      } catch (err) {
+        db.exec('ROLLBACK');
+        throw err;
+      }
     },
     dates: 'starting_date, ending_date', table: 'cards', commentsTable: 'card_comments',
     profilesTable: 'agent_profiles', projectsTable: 'projects', tokensTable: 'agent_tokens', imagesTable: null,
@@ -295,10 +349,10 @@ async function notifyReview(req, card) {
 }
 
 const dbSetupErrors = new Map([
-  ['42P01', 'Glamp cannot find its cards table. Run sql/schema.sql in the Neon database and branch connected to this deployment.'],
+  ['42P01', 'Glamp cannot find a workspace table. Check sql/schema.sql and sql/activity.sql on the Neon branch connected to this deployment.'],
   ['3F000', 'Glamp cannot find its schema. Run sql/schema.sql in the Neon database and branch connected to this deployment.'],
-  ['42501', 'The connected database role lacks the required permission for glamp.cards. Check the schema and table grants in sql/access.example.sql.'],
-  ['42703', 'The cards table does not match this version of Glamp. Run the latest sql/schema.sql in Neon to add new columns.'],
+  ['42501', 'The connected database role lacks a required workspace permission. Check the schema and table grants in sql/access.example.sql.'],
+  ['42703', 'The workspace schema does not match this version of Glamp. Check sql/schema.sql and sql/activity.sql on the connected Neon branch.'],
   ['28P01', 'Neon rejected the database credentials. Check the Production database connection in Vercel.'],
   ['28000', 'Neon refused database access. Check the Production database connection in Vercel.'],
   ['3D000', 'Neon cannot find the database named in the connection string. Check the database selected for this deployment.'],
@@ -397,6 +451,16 @@ cardsRouter.get('/:id', async (req, res) => {
   const authors = await commentAuthorsFor(db, row.id);
   res.json({ card: toCard(row, authors) });
 });
+// GETs (including polling, prefetches and CLI reads) are side-effect free.
+// Coalesce explicit reads by the singleton owner and observed card revision.
+cardsRouter.post('/:id/read', ownerOnly, async (req, res) => {
+  const db = await initStore();
+  const row = await getRow(db, req.params.id);
+  await db.query(`INSERT INTO ${db.activityTable} (card_id, revision, type, actor, actor_role)
+    VALUES ($1, $2, 'card.read', 'Owner', 'owner')
+    ON CONFLICT (card_id, revision, type) DO NOTHING`, [row.id, row.revision]);
+  res.status(204).end();
+});
 function backlinkRegex(cardId) {
   const escaped = cardId.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   return new RegExp(`(?:\\/\\?card=${escaped}(?![a-zA-Z0-9_-])|\\[\\[(?:card:)?${escaped}(?:\\|[^\\]\\n]{0,200})?\\]\\])`, 'i');
@@ -478,8 +542,9 @@ cardsRouter.post('/', parseJson, async (req, res) => {
   checkRange(card);
   const db = await initStore();
   if (card.project) card.project = await ensureProject(db, card.project);
-  const [row] = await db.query(`INSERT INTO ${db.table} (id, title, body, status, is_task, starting_date, ending_date, author, assignee, project, archived)
-    VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) RETURNING ${columns(db)}`, [randomUUID(), ...values(db, card)]);
+  const { actor, actorRole } = activityActor(req);
+  const [row] = await db.query(`INSERT INTO ${db.table} (id, title, body, status, is_task, starting_date, ending_date, author, assignee, project, archived, creation_actor, creation_role)
+    VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13) RETURNING ${columns(db)}`, [randomUUID(), ...values(db, card), actor, actorRole]);
   await ensureProfile(db, row.author);
   const saved = toCard(row, []);
   if (saved.status === 'review') await notifyReview(req, saved);
@@ -487,17 +552,25 @@ cardsRouter.post('/', parseJson, async (req, res) => {
 });
 cardsRouter.patch('/:id', parseJson, async (req, res) => {
   const edit = changes(req.body);
+  const identity = activityActor(req);
   const db = await initStore();
   if (edit.project) edit.project = await ensureProject(db, edit.project);
   // Compare-and-swap protects merged date validation, unrelated edits and the
   // old status used for notification, including across serverless instances.
   for (let attempt = 0; attempt < 5; attempt++) {
     const old = await getRow(db, req.params.id);
-    const card = { ...toCard(old), ...edit };
+    const current = toCard(old);
+    if (Object.entries(edit).every(([k, v]) => current[k] === v)) {
+      return res.json({ card: toCard(old, await commentAuthorsFor(db, old.id)) });
+    }
+    const card = { ...current, ...edit };
     checkRange(card);
-    const [row] = await db.query(`UPDATE ${db.table} SET title = $1, body = $2, status = $3, is_task = $4,
-      starting_date = $5, ending_date = $6, author = $7, assignee = $8, project = $9, archived = $10, updated_at = ${db.now}, revision = revision + 1
-      WHERE id = $11 AND revision = $12 RETURNING ${columns(db)}`, [...values(db, card), old.id, old.revision]);
+    const type = old.status !== 'done' && card.status === 'done' ? 'card.done'
+      : old.status === 'done' && card.status !== 'done' ? 'card.reopened' : 'card.updated';
+    const [row] = await db.updateWithActivity(`UPDATE ${db.table} SET title = $1, body = $2, status = $3, is_task = $4,
+      starting_date = $5, ending_date = $6, author = $7, assignee = $8, project = $9, archived = $10, updated_at = ${db.now}, revision = revision + 1,
+      creation_actor = CASE WHEN revision = 0 THEN coalesce(creation_actor, author) ELSE creation_actor END
+      WHERE id = $11 AND revision = $12 RETURNING ${columns(db)}`, [...values(db, card), old.id, old.revision], type, identity);
     if (!row) continue;
     await ensureProfile(db, row.author);
     const authors = await commentAuthorsFor(db, row.id);
@@ -529,10 +602,11 @@ cardsRouter.post('/:id/comments', parseJson, async (req, res) => {
   if (!author) invalid('Provide an author name in body.author or the X-Agent-Name header.');
   const db = await initStore();
   const card = await getRow(db, req.params.id);
+  const { actor, actorRole } = activityActor(req);
   const [row] = await db.query(
-    `INSERT INTO ${db.commentsTable} (id, card_id, author, body) VALUES ($1, $2, $3, $4)
+    `INSERT INTO ${db.commentsTable} (id, card_id, author, body, creation_actor, creation_role) VALUES ($1, $2, $3, $4, $5, $6)
      RETURNING id, card_id, author, body, created_at`,
-    [randomUUID(), card.id, author, body],
+    [randomUUID(), card.id, author, body, actor, actorRole],
   );
   await db.query(`UPDATE ${db.table} SET updated_at = ${db.now} WHERE id = $1`, [card.id]);
   await ensureProfile(db, author);
@@ -736,135 +810,62 @@ projectsRouter.post('/', parseJson, async (req, res) => {
 });
 projectsRouter.use(handleDbError);
 
+// Current card metadata keeps archived/project/search behavior consistent across
+// activity sources. Filter and limit in SQL rather than downloading all history.
+function activityQuery(db, project, agent, limit, includeImages) {
+  const params = [];
+  const bind = v => `$${params.push(v)}`;
+  const filters = ['NOT c.archived'];
+  if (project) filters.push(`lower(c.project) = lower(${bind(project)})`);
+  if (agent) filters.push(`lower(e.actor) = lower(${bind(agent)})`);
+  // Legacy comments have immutable bylines. Legacy card bylines are editable:
+  // only use one if revision=0 proves the card was never patched. Never invent
+  // an owner role or infer historical mutations from updated_at/comment timing.
+  const images = includeImages ? `UNION ALL
+    SELECT 'image:' || id, 'image.added', created_at, coalesce(creation_actor, 'Unknown actor'),
+           creation_role, card_id, coalesce(caption, name) FROM ${db.imagesTable}` : '';
+  return db.query(`WITH events(id, type, created_at, actor, actor_role, card_id, detail) AS (
+    SELECT 'created:' || id, 'card.created', created_at,
+           coalesce(creation_actor, CASE WHEN revision = 0 THEN author END, 'Unknown actor'),
+           creation_role, id, NULL FROM ${db.table}
+    UNION ALL
+    SELECT type || ':' || card_id || ':' || revision, type, created_at, actor, actor_role, card_id, NULL
+      FROM ${db.activityTable}
+    UNION ALL
+    SELECT 'comment:' || id, 'comment.created', created_at, coalesce(creation_actor, author),
+           creation_role, card_id, substr(body, 1, 220) FROM ${db.commentsTable}
+    ${images}
+  ) SELECT e.*, c.title, c.status, c.is_task, c.project, c.assignee
+    FROM events e JOIN ${db.table} c ON c.id = e.card_id
+    WHERE ${filters.join(' AND ')} ORDER BY e.created_at DESC, e.id DESC LIMIT ${bind(limit)}`, params);
+}
+
 export const activityRouter = express.Router();
 activityRouter.get('/', async (req, res) => {
-  const projectFilter = req.query.project === undefined || !String(req.query.project).trim()
-    ? null
-    : checkAuthor(String(req.query.project), 'project', false);
-  const agentFilter = req.query.agent === undefined || !String(req.query.agent).trim()
-    ? null
-    : checkAuthor(String(req.query.agent), 'agent', false);
-  const rawLimit = req.query.limit === undefined ? 60 : Number(req.query.limit);
-  if (!Number.isInteger(rawLimit) || rawLimit < 1 || rawLimit > 100) {
+  const project = checkAuthor(req.query.project, 'project');
+  const agent = checkAuthor(req.query.agent, 'agent');
+  const limit = req.query.limit === undefined ? 60 : Number(req.query.limit);
+  if (!Number.isInteger(limit) || limit < 1 || limit > 100) {
     invalid('limit must be an integer between 1 and 100.');
   }
   const db = await initStore();
-  const [cardRows, commentRows, imageRows] = await Promise.all([
-    db.query(
-      `SELECT id, title, status, is_task, author, assignee, project, archived, created_at, updated_at, revision
-       FROM ${db.table}
-       ORDER BY updated_at DESC, id`,
-      [],
-    ),
-    db.query(
-      `SELECT cm.id, cm.card_id, cm.author, cm.body, cm.created_at,
-              c.title AS card_title, c.status AS card_status, c.project, c.assignee, c.archived
-       FROM ${db.commentsTable} cm
-       JOIN ${db.table} c ON c.id = cm.card_id
-       ORDER BY cm.created_at DESC, cm.id`,
-      [],
-    ),
-    db.imagesTable
-      ? db.query(
-          `SELECT im.id, im.card_id, im.name, im.caption, im.created_at,
-                  c.title AS card_title, c.status AS card_status, c.author AS card_author, c.project, c.assignee, c.archived
-           FROM ${db.imagesTable} im
-           JOIN ${db.table} c ON c.id = im.card_id
-           ORDER BY im.created_at DESC, im.id`,
-          [],
-        ).catch(() => [])
-      : Promise.resolve([]),
-  ]);
-
-  const latestCommentByCard = new Map();
-  for (const cm of commentRows) {
-    const ms = Date.parse(cm.created_at);
-    const prev = latestCommentByCard.get(cm.card_id);
-    if (!prev || ms > prev) latestCommentByCard.set(cm.card_id, ms);
+  let rows;
+  try {
+    rows = await activityQuery(db, project, agent, limit, Boolean(db.imagesTable));
+  } catch (err) {
+    // Hosted images are optional. Do not hide permission, migration or network
+    // failures behind an empty timeline when an installed table is unreadable.
+    if (!db.imagesTable || err.code !== '42P01') throw err;
+    const [table] = await db.query("SELECT to_regclass('glamp.card_images') IS NULL AS missing", []);
+    if (!table.missing) throw err;
+    rows = await activityQuery(db, project, agent, limit, false);
   }
-
-  const events = [];
-  for (const c of cardRows) {
-    if (Boolean(c.archived)) continue;
-    const createdAt = new Date(c.created_at).toISOString();
-    const updatedAt = new Date(c.updated_at).toISOString();
-    const actor = c.author || 'Owner';
-    events.push({
-      id: `created:${c.id}`,
-      type: 'card.created',
-      timestamp: createdAt,
-      actor,
-      cardId: c.id,
-      cardTitle: c.title,
-      cardStatus: c.status,
-      isTask: Boolean(c.is_task),
-      project: c.project ?? null,
-      assignee: c.assignee ?? null,
-      detail: null,
-    });
-    const updatedMs = Date.parse(updatedAt);
-    const lastCommentMs = latestCommentByCard.get(c.id) || 0;
-    if (Number(c.revision) > 0 && (lastCommentMs === 0 || Math.abs(updatedMs - lastCommentMs) > 1000)) {
-      events.push({
-        id: `updated:${c.id}:${c.revision}`,
-        type: 'card.updated',
-        timestamp: updatedAt,
-        actor,
-        cardId: c.id,
-        cardTitle: c.title,
-        cardStatus: c.status,
-        isTask: Boolean(c.is_task),
-        project: c.project ?? null,
-        assignee: c.assignee ?? null,
-        detail: null,
-      });
-    }
-  }
-
-  for (const cm of commentRows) {
-    if (Boolean(cm.archived)) continue;
-    events.push({
-      id: `comment:${cm.id}`,
-      type: 'comment.created',
-      timestamp: new Date(cm.created_at).toISOString(),
-      actor: cm.author,
-      cardId: cm.card_id,
-      cardTitle: cm.card_title,
-      cardStatus: cm.card_status,
-      isTask: false,
-      project: cm.project ?? null,
-      assignee: cm.assignee ?? null,
-      detail: cm.body.trim().slice(0, 220),
-    });
-  }
-
-  for (const im of imageRows) {
-    if (Boolean(im.archived)) continue;
-    events.push({
-      id: `image:${im.id}`,
-      type: 'image.added',
-      timestamp: new Date(im.created_at).toISOString(),
-      actor: im.card_author || 'Owner',
-      cardId: im.card_id,
-      cardTitle: im.card_title,
-      cardStatus: im.card_status,
-      isTask: false,
-      project: im.project ?? null,
-      assignee: im.assignee ?? null,
-      detail: im.caption || im.name || 'Image',
-    });
-  }
-
-  let filtered = events;
-  if (projectFilter) {
-    const p = projectFilter.toLowerCase();
-    filtered = filtered.filter(e => (e.project || '').toLowerCase() === p);
-  }
-  if (agentFilter) {
-    const a = agentFilter.toLowerCase();
-    filtered = filtered.filter(e => e.actor.toLowerCase() === a);
-  }
-  filtered.sort((a, b) => b.timestamp.localeCompare(a.timestamp) || b.id.localeCompare(a.id));
-  res.json({ events: filtered.slice(0, rawLimit) });
+  const events = rows.map(row => ({
+    id: row.id, type: row.type, timestamp: new Date(row.created_at).toISOString(),
+    actor: row.actor, actorRole: row.actor_role ?? null, cardId: row.card_id,
+    cardTitle: row.title, cardStatus: row.status, isTask: Boolean(row.is_task),
+    project: row.project ?? null, assignee: row.assignee ?? null, detail: row.detail ?? null,
+  }));
+  res.json({ events });
 });
 activityRouter.use(handleDbError);

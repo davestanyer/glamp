@@ -133,6 +133,8 @@ test('private card image API', async t => {
     neonConfig.fetchFunction = async (_url, req) => {
       const { query, params } = JSON.parse(req.body);
       if (query.includes('INSERT INTO glamp.card_images')) {
+        assert.match(query, /created_at, creation_actor, creation_role\)/);
+        assert.deepEqual(params.slice(9), ['Agent', 'agent']); // legacy bearer has no bound name
         stored.set(params[0], {
           id: params[0], card_id: params[1], name: params[3], caption: params[4],
           content_type: params[5], size: params[6], data: params[7], created_at: params[8],

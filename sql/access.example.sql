@@ -1,4 +1,4 @@
--- Optional, run ONCE as the migration owner after all three migrations.
+-- Optional, run ONCE as the migration owner after schema.sql, images.sql, push.sql and activity.sql.
 -- First create a separate ordinary LOGIN role named glamp_app (no admin role,
 -- BYPASSRLS or ownership), and grant it CONNECT to the target database.
 -- Use its private connection string only on the server. Never use a
@@ -9,6 +9,7 @@ GRANT SELECT, INSERT, UPDATE ON glamp.projects TO glamp_app;
 GRANT SELECT, INSERT, UPDATE ON glamp.cards TO glamp_app;
 GRANT SELECT, INSERT, UPDATE ON glamp.agent_profiles TO glamp_app;
 GRANT SELECT, INSERT, UPDATE ON glamp.agent_tokens TO glamp_app;
+GRANT SELECT, INSERT ON glamp.card_activity TO glamp_app;
 GRANT SELECT, INSERT ON glamp.card_comments TO glamp_app;
 GRANT SELECT, INSERT, UPDATE ON glamp.card_images TO glamp_app;
 GRANT SELECT, INSERT, UPDATE, DELETE ON glamp.push_subscriptions TO glamp_app;

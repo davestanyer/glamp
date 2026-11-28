@@ -5,7 +5,7 @@ import { mkdir, mkdtemp, readFile, readdir, rename, rm, writeFile } from 'node:f
 import path from 'node:path';
 import { neon } from '@neondatabase/serverless';
 import { S3Client, PutObjectCommand, GetObjectCommand, DeleteObjectCommand } from '@aws-sdk/client-s3';
-import { cardExists, handleDbError } from './cards.mjs';
+import { activityActor, cardExists, handleDbError } from './cards.mjs';
 
 const MAX_BYTES = 3 * 1024 * 1024;
 const IMAGE_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
@@ -144,8 +144,8 @@ function storeFor(cardId) {
       },
       async put(row, bytes) {
         const Key = `card-images/${row.id}`;
-        await sql`INSERT INTO glamp.card_images (id, card_id, object_key, name, caption, content_type, size, data, created_at)
-                  VALUES (${row.id}, ${cardId}, ${Key}, ${row.name}, ${row.caption}, ${row.content_type}, ${row.size}, ${bytes}, ${row.created_at})`;
+        await sql`INSERT INTO glamp.card_images (id, card_id, object_key, name, caption, content_type, size, data, created_at, creation_actor, creation_role)
+                  VALUES (${row.id}, ${cardId}, ${Key}, ${row.name}, ${row.caption}, ${row.content_type}, ${row.size}, ${bytes}, ${row.created_at}, ${row.creation_actor}, ${row.creation_role})`;
       },
       async get(id) {
         const [row] = await sql`SELECT content_type, size, data FROM glamp.card_images
@@ -184,8 +184,8 @@ function storeFor(cardId) {
       const Key = `card-images/${row.id}`; // Never interpolate user input into an object key.
       await s3.send(new PutObjectCommand({ Bucket, Key, ContentType: row.content_type, Body: bytes }));
       try {
-        await sql`INSERT INTO glamp.card_images (id, card_id, object_key, name, caption, content_type, size, created_at)
-                  VALUES (${row.id}, ${cardId}, ${Key}, ${row.name}, ${row.caption}, ${row.content_type}, ${row.size}, ${row.created_at})`;
+        await sql`INSERT INTO glamp.card_images (id, card_id, object_key, name, caption, content_type, size, created_at, creation_actor, creation_role)
+                  VALUES (${row.id}, ${cardId}, ${Key}, ${row.name}, ${row.caption}, ${row.content_type}, ${row.size}, ${row.created_at}, ${row.creation_actor}, ${row.creation_role})`;
       } catch (e) {
         // Definite constraint rejection (e.g. card deleted concurrently). If the
         // commit outcome is unknown, keep the private object rather than break a live row.
@@ -248,8 +248,9 @@ imagesRouter.post('/:id/images', (req, res, next) => {
   if (!name) return res.status(400).json({ error: 'Invalid image filename.' });
   const cap = parseCaption(req.get('x-caption'), true);
   if (!cap.ok) return res.status(400).json({ error: 'Caption must be valid text of at most 500 characters.' });
+  const { actor, actorRole } = activityActor(req);
   const row = {
-    id: randomUUID(), name, caption: cap.value, content_type: type,
+    id: randomUUID(), name, caption: cap.value, content_type: type, creation_actor: actor, creation_role: actorRole,
     size: req.body.length, created_at: new Date().toISOString(),
   };
   await res.locals.imageStore.put(row, req.body);

@@ -28,6 +28,13 @@ describe('cards HTTP contract', { concurrency: false }, () => {
     await cards.initStore();
     cardExists = cards.cardExists;
     app.locals.notifyReview = async () => {};
+    // Isolate the routers from auth setup. Only the synthetic bound-token
+    // fixture gets a verified name; X-Agent-Name remains an untrusted byline.
+    app.use((req, _res, next) => {
+      req.role = 'agent';
+      req.agentName = req.get('authorization') === 'Bearer fixture-planner' ? 'Planner' : null;
+      next();
+    });
     app.use('/api/cards', cards.cardsRouter);
     app.use('/api/activity', cards.activityRouter);
     app.use('/api/agents', cards.agentsRouter);
@@ -485,7 +492,7 @@ describe('cards HTTP contract', { concurrency: false }, () => {
     await new Promise(r => setTimeout(r, 15));
     const cRes = await fetch(`${base}/${alpha.id}/comments`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'X-Agent-Name': 'Planner' },
+      headers: { 'Content-Type': 'application/json', authorization: 'Bearer fixture-planner' },
       body: JSON.stringify({ body: 'Looks solid, ship it.' }),
     });
     assert.equal(cRes.status, 201);
