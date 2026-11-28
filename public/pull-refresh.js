@@ -11,7 +11,8 @@ export function observeInboxFit(scroller, list) {
 // Intercept only a one-finger, downward pull that starts at the top of the
 // scroll surface. Everything else (taps, normal scrolling, pinch) stays native.
 export function installPullRefresh(scroller, { enabled, paint, refresh }) {
-  const threshold = 64;
+  const threshold = 112; // Finger travel in CSS px, independent of the resisted list travel.
+  const pullHeight = dy => -120 * Math.expm1(-dy / 124); // Tracks the finger, then eases toward 120px.
   let start = null, dragging = false, distance = 0, busy = false;
   function reset() {
     start = null;
@@ -37,7 +38,7 @@ export function installPullRefresh(scroller, { enabled, paint, refresh }) {
     }
     e.preventDefault();
     distance = Math.max(0, dy);
-    paint(distance >= threshold ? 'ready' : 'pulling', Math.min(1, distance / threshold));
+    paint(distance >= threshold ? 'ready' : 'pulling', pullHeight(distance));
   }, { passive: false });
   scroller.addEventListener('touchcancel', reset, { passive: true });
   scroller.addEventListener('touchend', async e => {
@@ -49,7 +50,7 @@ export function installPullRefresh(scroller, { enabled, paint, refresh }) {
     if (!ready) return reset();
     busy = true;
     reset();
-    paint('refreshing', 1);
+    paint('refreshing', 48);
     try { await refresh(); }
     finally { busy = false; reset(); }
   }, { passive: false });

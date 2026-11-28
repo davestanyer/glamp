@@ -65,13 +65,20 @@ body { background: white; font: 400 15px/1.5 var(--sans); }
   /* No native vertical pan to hand off to Safari for an empty/short queue.
      Keep taps, horizontal gestures, pinch zoom and our pull-to-refresh. */
   #inbox-scroll[data-fits] { touch-action:pan-x pinch-zoom; }
-  #pull-indicator:not([hidden]) { display:grid; place-items:center; flex:none; height:var(--pull-height,32px); overflow:hidden; color:var(--muted); pointer-events:none; }
-  #pull-indicator .icon { width:17px; height:17px; transform:rotate(var(--pull-angle,0deg)); }
-  #pull-indicator[data-phase="ready"], #pull-indicator[data-phase="refreshing"] { color:var(--ink); }
-  #pull-indicator[data-phase="refreshing"] .icon { transform:rotate(0deg); animation:glamp-spin .8s linear infinite; }
+  #pull-indicator { display:grid; place-items:center; flex:none; height:var(--pull-height,0px); overflow:hidden; pointer-events:none; }
+  #pull-indicator .pull-dots { width:24px; height:24px; transform:rotate(var(--pull-angle,0deg)); }
+  /* Track the finger directly. Only ease the list back after release. */
+  #pull-indicator:is([data-phase="refreshing"],[data-phase="idle"]) { transition:height .24s cubic-bezier(.2,.75,.3,1); }
+  #pull-indicator[data-phase="idle"] .pull-dots { opacity:0; transition:opacity .14s ease-out; }
+  #pull-indicator[data-phase="pulling"] .pull-dots { opacity:.72; }
+  #pull-indicator[data-phase="refreshing"] .pull-dots { animation:glamp-pull-orbit .9s linear infinite; }
+}
+@keyframes glamp-pull-orbit {
+  from { transform:rotate(var(--pull-angle,0deg)); }
+  to { transform:rotate(calc(var(--pull-angle,0deg) + 1turn)); }
 }
 @media(prefers-reduced-motion:reduce) {
-  #pull-indicator .icon, #pull-indicator[data-phase="refreshing"] .icon { animation:none; transform:none; }
+  #pull-indicator .pull-dots, #pull-indicator[data-phase="refreshing"] .pull-dots { animation:none; transform:none; }
 }
 .mail-message { display:block; width:100%; text-align:left; padding:15px 22px; border:0; border-bottom:1px solid var(--line); background:transparent; overflow-wrap:anywhere; text-decoration:none; color:inherit; }
 .mail-message:focus-visible { outline-offset:-3px; }

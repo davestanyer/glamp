@@ -3067,12 +3067,11 @@ observeInboxFit($('inbox-scroll'), $('mail-list'));
 installPullRefresh($('inbox-scroll'), {
   enabled: () => phoneInbox.matches && state.owner && state.view === 'inbox' && !mail.opened &&
     !$('workspace').hidden && !dialog.open && !$('account').open && (state.loaded || !!state.loadError),
-  paint(phase, progress) {
+  paint(phase, height) {
     const indicator = $('pull-indicator');
-    indicator.hidden = phase === 'idle';
     indicator.dataset.phase = phase;
-    indicator.style.setProperty('--pull-height', `${Math.round(progress * 32)}px`);
-    indicator.style.setProperty('--pull-angle', `${Math.round(progress * 150)}deg`);
+    indicator.style.setProperty('--pull-height', `${height}px`);
+    if (phase === 'pulling' || phase === 'ready') indicator.style.setProperty('--pull-angle', `${height * 2.5}deg`);
   },
   async refresh() {
     const epoch = state.epoch;
