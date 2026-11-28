@@ -1,9 +1,13 @@
 {
   "name": "glamp-workspace",
-  "version": "0.1.0",
+  "version": "0.0.1",
   "description": "A small project space for humans and their agents.",
   "private": true,
   "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/noemit/glamp.git"
+  },
   "type": "module",
   "engines": {
     "node": ">=22.13.0"

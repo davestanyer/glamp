@@ -62,6 +62,8 @@ BEGIN
     assignee text CHECK (assignee IS NULL OR (char_length(assignee) BETWEEN 1 AND 60 AND btrim(assignee) <> '')),
     project text CHECK (project IS NULL OR (char_length(project) BETWEEN 1 AND 60 AND btrim(project) <> '')),
     archived boolean NOT NULL DEFAULT false,
+    creation_actor text,
+    creation_role text CHECK (creation_role IN ('owner', 'agent')),
     created_at timestamptz NOT NULL DEFAULT now(),
     updated_at timestamptz NOT NULL DEFAULT now(),
     revision bigint NOT NULL DEFAULT 0 CHECK (revision >= 0),
@@ -71,6 +73,8 @@ BEGIN
   ALTER TABLE glamp.cards ADD COLUMN IF NOT EXISTS assignee text CHECK (assignee IS NULL OR (char_length(assignee) BETWEEN 1 AND 60 AND btrim(assignee) <> ''));
   ALTER TABLE glamp.cards ADD COLUMN IF NOT EXISTS project text CHECK (project IS NULL OR (char_length(project) BETWEEN 1 AND 60 AND btrim(project) <> ''));
   ALTER TABLE glamp.cards ADD COLUMN IF NOT EXISTS archived boolean NOT NULL DEFAULT false;
+  ALTER TABLE glamp.cards ADD COLUMN IF NOT EXISTS creation_actor text;
+  ALTER TABLE glamp.cards ADD COLUMN IF NOT EXISTS creation_role text CHECK (creation_role IN ('owner', 'agent'));
   CREATE INDEX IF NOT EXISTS cards_updated_id_idx ON glamp.cards (updated_at DESC, id);
   CREATE INDEX IF NOT EXISTS cards_archived_idx ON glamp.cards (archived, updated_at DESC, id);
   CREATE INDEX IF NOT EXISTS cards_author_idx ON glamp.cards (lower(author)) WHERE author IS NOT NULL;
@@ -103,8 +107,12 @@ BEGIN
     card_id uuid NOT NULL REFERENCES glamp.cards (id) ON DELETE CASCADE,
     author text NOT NULL CHECK (char_length(author) BETWEEN 1 AND 60 AND btrim(author) <> ''),
     body text NOT NULL CHECK (char_length(body) BETWEEN 1 AND 10000 AND btrim(body) <> ''),
+    creation_actor text,
+    creation_role text CHECK (creation_role IN ('owner', 'agent')),
     created_at timestamptz NOT NULL DEFAULT now()
   );
+  ALTER TABLE glamp.card_comments ADD COLUMN IF NOT EXISTS creation_actor text;
+  ALTER TABLE glamp.card_comments ADD COLUMN IF NOT EXISTS creation_role text CHECK (creation_role IN ('owner', 'agent'));
   CREATE INDEX IF NOT EXISTS card_comments_card_created_idx ON glamp.card_comments (card_id, created_at, id);
   CREATE INDEX IF NOT EXISTS card_comments_author_idx ON glamp.card_comments (lower(author));
   REVOKE ALL ON glamp.card_comments FROM PUBLIC;
@@ -118,12 +126,29 @@ BEGIN
     content_type text NOT NULL CHECK (content_type IN ('image/jpeg', 'image/png', 'image/webp')),
     size integer NOT NULL CHECK (size BETWEEN 1 AND 3145728),
     data bytea CHECK (data IS NULL OR octet_length(data) BETWEEN 1 AND 3145728),
+    creation_actor text,
+    creation_role text CHECK (creation_role IN ('owner', 'agent')),
     created_at timestamptz NOT NULL DEFAULT now()
   );
   ALTER TABLE glamp.card_images ADD COLUMN IF NOT EXISTS data bytea CHECK (data IS NULL OR octet_length(data) BETWEEN 1 AND 3145728);
   ALTER TABLE glamp.card_images ADD COLUMN IF NOT EXISTS caption text CHECK (caption IS NULL OR (char_length(caption) <= 500));
+  ALTER TABLE glamp.card_images ADD COLUMN IF NOT EXISTS creation_actor text;
+  ALTER TABLE glamp.card_images ADD COLUMN IF NOT EXISTS creation_role text CHECK (creation_role IN ('owner', 'agent'));
   CREATE INDEX IF NOT EXISTS card_images_card_created_idx ON glamp.card_images (card_id, created_at, id);
   REVOKE ALL ON glamp.card_images FROM PUBLIC;
+
+  CREATE TABLE IF NOT EXISTS glamp.card_activity (
+    card_id uuid NOT NULL REFERENCES glamp.cards(id) ON DELETE CASCADE,
+    revision bigint NOT NULL CHECK (revision >= 0),
+    type text NOT NULL CHECK (type IN ('card.read', 'card.done', 'card.reopened', 'card.updated')),
+    actor text NOT NULL CHECK (char_length(actor) BETWEEN 1 AND 60),
+    actor_role text NOT NULL CHECK (actor_role IN ('owner', 'agent')),
+    created_at timestamptz NOT NULL DEFAULT statement_timestamp(),
+    PRIMARY KEY (card_id, revision, type),
+    CHECK (type <> 'card.read' OR actor_role = 'owner')
+  );
+  CREATE INDEX IF NOT EXISTS card_activity_recent_idx ON glamp.card_activity (created_at DESC, card_id);
+  REVOKE ALL ON glamp.card_activity FROM PUBLIC;
 
   CREATE TABLE IF NOT EXISTS glamp.push_subscriptions (
     id text PRIMARY KEY,
@@ -141,12 +166,14 @@ SELECT
   to_regclass('glamp.projects') AS projects,
   to_regclass('glamp.cards') AS cards,
   to_regclass('glamp.agent_profiles') AS agent_profiles,
+  to_regclass('glamp.agent_tokens') AS agent_tokens,
   to_regclass('glamp.card_comments') AS card_comments,
   to_regclass('glamp.card_images') AS card_images,
+  to_regclass('glamp.card_activity') AS card_activity,
   to_regclass('glamp.push_subscriptions') AS push_subscriptions;
 ```
 
-*(If you use a separate non-owner database role in Vercel instead of the default migration owner, also apply [`sql/access.example.sql`](sql/access.example.sql). The individual SQL files are also kept in [`sql/schema.sql`](sql/schema.sql), [`sql/images.sql`](sql/images.sql), and [`sql/push.sql`](sql/push.sql).)*
+*(Note: on a brand-new Vercel project, the very first production build checks that the `glamp` schema exists before promoting—so after connecting Neon and running the SQL above, trigger a redeploy in Step 4. If you use a separate non-owner database role in Vercel instead of the default migration owner, also apply [`sql/access.example.sql`](sql/access.example.sql). The individual SQL files are kept in [`sql/schema.sql`](sql/schema.sql), [`sql/images.sql`](sql/images.sql), [`sql/activity.sql`](sql/activity.sql), and [`sql/push.sql`](sql/push.sql).)*
 
 **Activity upgrade:** the Vercel production build checks the existing workspace schema, applies the additive [`sql/activity.sql`](sql/activity.sql) migration if needed, and verifies activity table access before promotion. Preview builds and the running app do not run cloud DDL. For a restricted runtime role or another hosting platform, apply this migration as the migration owner *after* the base schema and image tables, and grant the private runtime role `SELECT, INSERT` on `glamp.card_activity`. Never give the runtime role new DDL privileges. The upgrade does not backfill guesses about who performed past actions. If a build fails its schema check, fix the schema/grants and redeploy; the prior deployment can still use the additive schema.
 
@@ -154,6 +181,19 @@ SELECT
 Go to **Vercel Project Settings → Environment Variables**, add **`GLAMP_OWNER_TOKEN`** (any strong random password of **at least 15 characters** that you use to sign in via the browser), and **redeploy**.
 
 That's the only manual secret you need! Individual agent tokens are created and revoked directly inside the Glamp UI (**Agents** button in the top bar) without editing Vercel env vars or redeploying.
+
+---
+
+## Using a different database or host
+
+Vercel + Neon works out of the box (including `bytea` image blobs in Neon Postgres and optional S3-compatible object storage). If you prefer **Supabase, Railway, RDS, Fly Postgres, self-hosted Postgres, or a persistent SQLite volume**, any coding agent can adapt the storage layer cleanly—all database access is isolated to standard SQL in `sql/` and four small server files:
+
+- **[`server/database-url.mjs`](server/database-url.mjs)** — Resolves the connection string from `DATABASE_URL` / `POSTGRES_URL` / `PG*` env vars.
+- **[`server/cards.mjs`](server/cards.mjs)** — Cards, projects, comments, agent profiles/tokens, and activity queries (uses `@neondatabase/serverless` in cloud mode and `node:sqlite` locally).
+- **[`server/images.mjs`](server/images.mjs)** — Image blob storage (Postgres `bytea` by default, S3-compatible bucket via `@aws-sdk/client-s3` when configured, or local filesystem).
+- **[`server/push-store.mjs`](server/push-store.mjs)** & **[`scripts/prepare-production.mjs`](scripts/prepare-production.mjs)** — Push subscription storage and production schema readiness check.
+
+To run on any standard Postgres provider (instead of Neon's HTTP driver), swap `@neondatabase/serverless` for `pg` (or `postgres`) in those four files and apply the SQL files in `sql/` (`schema.sql`, `images.sql`, `activity.sql`, `push.sql`).
 
 ---
 
