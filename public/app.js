@@ -359,6 +359,7 @@ function syncFilterChips() {
 
 function lock(reason = '') {
   ++state.epoch;
+  calendarWrites.clear();
   ++authVersion;
   ++listVersion;
   ++sheetVersion;
@@ -1053,6 +1054,50 @@ const calDayFormat = calFormat({ weekday: 'long', month: 'long', day: 'numeric' 
 const calFullFormat = calFormat({ dateStyle: 'full' });
 const dueCount = (n) => `${n} ${n === 1 ? 'item' : 'items'} due`;
 
+// Keep writes scoped to the task: changing dates while a PATCH is in flight
+// must not enable a second write or take the user back to the previous day.
+const calendarWrites = new Map();
+function calendarTaskCheckbox(card) {
+  const label = node('label', 'calendar-check');
+  const box = node('input');
+  box.type = 'checkbox';
+  box.dataset.calendarTask = card.id;
+  box.setAttribute('aria-label', `Completed: ${card.title}`);
+  box.checked = calendarWrites.get(card.id)?.checked ?? (card.status === 'done');
+  box.disabled = calendarWrites.has(card.id);
+  label.title = box.checked ? 'Reopen task' : 'Mark done';
+  label.append(box);
+  box.addEventListener('change', async () => {
+    if (calendarWrites.has(card.id)) return;
+    const write = { checked: box.checked };
+    const hadFocus = document.activeElement === box;
+    calendarWrites.set(card.id, write);
+    box.disabled = true;
+    try {
+      const { card: saved } = await request(cardAPI(card.id), json('PATCH', { status: write.checked ? 'done' : 'open' }));
+      markCardRead(saved);
+      syncCardInState(saved);
+      notify(write.checked ? 'Task marked done.' : 'Task reopened.');
+    } catch (error) {
+      if (error !== stale) notify(`Could not update task. ${message(error)}`);
+    } finally {
+      if (calendarWrites.get(card.id) === write) {
+        calendarWrites.delete(card.id);
+        const restoreFocus = hadFocus && box.isConnected && [box, document.body].includes(document.activeElement);
+        // Rebuild from the last confirmed card, including on error. Keep the
+        // current view/day and reapply any active status filter.
+        if (state.view === 'activity') refresh(); else render();
+        if (restoreFocus && state.view === 'calendar') {
+          const focus = document.querySelector(`input[data-calendar-task="${CSS.escape(card.id)}"]`) ||
+            document.querySelector('.cal-day[aria-pressed="true"]');
+          focus?.focus({ preventScroll: true });
+        }
+      }
+    }
+  });
+  return label;
+}
+
 function calendarView(cards) {
   const cal = node('div', 'deadline-calendar');
   const head = node('div', 'cal-head');
@@ -1142,11 +1187,12 @@ function calendarView(cards) {
     if (due.length) {
       const list = node('ul', 'due-list');
       for (const card of due) {
-        const li = node('li');
+        const li = node('li', 'deadline-row');
         const link = cardLink(card, 'deadline-link', '');
         link.append(node('span', 'deadline-title', card.title));
-        if (card.status === 'done') link.append(node('span', 'deadline-status', 'Done'));
+        if (!card.isTask && card.status === 'done') link.append(node('span', 'deadline-status', 'Done'));
         li.append(link);
+        if (card.isTask) li.append(calendarTaskCheckbox(card));
         list.append(li);
       }
       agenda.replaceChildren(list);

@@ -86,6 +86,21 @@ describe('cards HTTP contract', { concurrency: false }, () => {
   const list = q => request('GET', q === undefined ? '' : `?${new URLSearchParams({ q })}`, 200);
   const ids = cards => cards.map(card => card.id).sort();
 
+  it('calendar completion and reopening keep the task on its due day without touching a neighboring note', async () => {
+    const day = '2030-05-17';
+    const task = await create({ title:'Confirm arrival', isTask:true, endingDate:day, status:'review' });
+    const note = await create({ title:'Arrival instructions', endingDate:day });
+    for (const status of ['done', 'open']) {
+      await patch(task.id, { status });
+      const cards = await list();
+      const saved = cards.find(c => c.id === task.id);
+      assert.equal(saved.status, status);
+      assert.equal(saved.isTask, true);
+      assert.equal(saved.endingDate, day);
+      assert.deepEqual(cards.find(c => c.id === note.id), note);
+    }
+  });
+
   it('creates with defaults, reads, lists and updates without replacing omitted fields', async () => {
     const first = await create({ title: '  Plan a trip\t' });
     assert.equal(first.title, 'Plan a trip');
