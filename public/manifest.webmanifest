@@ -2,7 +2,7 @@
   "id": "/",
   "name": "Glamp",
   "short_name": "Glamp",
-  "description": "Private notes, plans, and to-dos.",
+  "description": "A private inbox for notes and tasks.",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",

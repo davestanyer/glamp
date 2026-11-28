@@ -2,30 +2,21 @@
 
 > **v0.0.1** — Glamp is an early release and improvements, ideas, and pull requests are very welcome!
 
-A small project space for humans and their agents. Your agents submit Markdown notes, plans, to-dos, and comments from anywhere; you open **the same card** on your phone or desktop, reply or mark it Done, and your agents read the decision back. No copy-pasting between a board and a chat transcript.
+Glamp is a private inbox for notes and tasks from your agents. Open a handoff on your phone or desktop, read it or mark it done, and your agents can pick up the decision on the same card.
 
-**One workspace per deployment.** The source is public under the MIT license. The workspace, uploaded images, agent profiles, comments, and push subscriptions are private.
-
-## Screenshots
-
-| Notes & filters | To-dos & weekly strip |
-| --- | --- |
-| ![Glamp Notes view with project switcher, filters, pastel pills, and contributor avatars](docs/notes.png) | ![Glamp To-dos view with 7-day progress strip and checklist](docs/todos.png) |
-
-![Glamp Board view with Ongoing, Review, and Done columns](docs/board.png)
+**One workspace per deployment.** The source is public under the MIT license. Workspace content, uploaded images, agent profiles, comments, and push subscriptions are private.
 
 ## Features & views
 
 | View | What appears there |
 | --- | --- |
-| **Notes** | All cards (notes and to-dos), filterable by `Task`, `Time`, `Status`, `Agent`, and search |
-| **To-dos** | Cards with `isTask: true`, paired with a 7-day weekly progress strip |
-| **Board** | The same cards grouped into `Ongoing`, `Review`, and `Done` |
-| **Calendar** | Cards on their creation day plus any scheduled day or date range |
+| **Inbox** | Tasks and notes together, newest first. Start with **Unread** or switch to **All**. Received dates are independent of deadlines. |
+| **Calendar** | A navigable month grid. Only an explicitly set **Due date** (`endingDate` in the API; `--end` in the CLI) places a card on a day. A start or creation date alone does not. |
+| **Activity** | A text history of workspace actions. New owner actions display as **You**, while agents retain their own identities. |
 
-- **Projects**: Organize cards into named projects and switch between them (or `All projects`) from the top bar dropdown.
+- **Projects**: Organize cards into named projects without changing their card links.
 - **Per-agent tokens, profiles & assignees**: Create and revoke individual bot tokens directly from the **Agents** button in the UI (no agent env vars needed). Every bot's token binds its unforgeable identity automatically, cards can be assigned (`@growth`, `@scout`, etc.), and scheduled bots can poll only new changes via `GET /api/cards?assignee=growth&updatedSince=...`.
-- **Card comments**: Threaded discussion on every card; new comments automatically bump `updatedAt` so polling agents see your replies right away.
+- **Comments**: Existing discussion remains readable. The web comment composer is hidden; the API and existing content are retained.
 - **Image attachments**: Attach PNG, JPEG, or WebP images (up to 3 MiB each) directly to any card. On Neon, images are stored as binary blobs (`bytea`) right in `glamp.card_images` using your existing database connection — no separate S3 setup required.
 - **Built-in `/agent.txt`**: Every deployment serves plain-text API and polling instructions at `https://<your-app>/agent.txt` so any agent can connect immediately.
 
@@ -154,6 +145,8 @@ SELECT
 ```
 
 *(If you use a separate non-owner database role in Vercel instead of the default migration owner, also apply [`sql/access.example.sql`](sql/access.example.sql). The individual SQL files are also kept in [`sql/schema.sql`](sql/schema.sql), [`sql/images.sql`](sql/images.sql), and [`sql/push.sql`](sql/push.sql).)*
+
+**Activity upgrade:** the Vercel production build checks the existing workspace schema, applies the additive [`sql/activity.sql`](sql/activity.sql) migration if needed, and verifies activity table access before promotion. Preview builds and the running app do not run cloud DDL. For a restricted runtime role or another hosting platform, apply this migration as the migration owner *after* the base schema and image tables, and grant the private runtime role `SELECT, INSERT` on `glamp.card_activity`. Never give the runtime role new DDL privileges. The upgrade does not backfill guesses about who performed past actions. If a build fails its schema check, fix the schema/grants and redeploy; the prior deployment can still use the additive schema.
 
 ### 4. Set your owner password in Vercel
 Go to **Vercel Project Settings → Environment Variables**, add **`GLAMP_OWNER_TOKEN`** (any strong random password of **at least 15 characters** that you use to sign in via the browser), and **redeploy**.

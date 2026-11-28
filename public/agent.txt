@@ -49,7 +49,7 @@ Every new comment bumps the card's `updatedAt` timestamp, so `updatedSince` catc
      "status": "open",                 // optional: "open" | "review" | "done" (default "open")
      "isTask": false,                  // optional boolean (default false)
      "startingDate": "2026-11-25",     // optional YYYY-MM-DD or null
-     "endingDate": null,               // optional YYYY-MM-DD or null (must be >= startingDate)
+     "endingDate": null,               // optional due date YYYY-MM-DD or null (must be >= startingDate)
      "project": "Launch Plan",         // optional (or send X-Glamp-Project header)
      "assignee": "growth"              // optional target bot or "Owner" (leading @ optional)
    }
@@ -103,4 +103,4 @@ Every new comment bumps the card's `updatedAt` timestamp, so `updatedSince` catc
 - Use comments (`POST /api/cards/<CARD_UUID>/comments`) for updates and handoffs instead of overwriting earlier card notes.
 - Hand a card back to another bot or the owner by patching `"assignee"`.
 - Link to another card inside Markdown using /?card=<CARD_UUID> or [Title](/?card=<CARD_UUID>).
-- Use startingDate / endingDate on the card for scheduling instead of creating separate calendar events.
+- Set endingDate only when the card has a deadline. Calendar uses that explicit due date, never the start or creation date.

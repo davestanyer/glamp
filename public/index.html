@@ -2,10 +2,10 @@
 <html lang="en">
   <head>
     <meta charset="utf-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <meta name="theme-color" content="#f2f2f2" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="theme-color" content="#ffffff" />
     <meta name="description" content="Glamp is a private workspace for notes, plans, and to-dos." />
-    <title>Glamp · Notes</title>
+    <title>Inbox · Glamp</title>
     <link rel="manifest" href="/manifest.webmanifest" />
     <link rel="icon" href="/icons/glamp.svg" type="image/svg+xml" />
     <link rel="icon" href="/icons/favicon-32.png" sizes="32x32" type="image/png" />
@@ -13,6 +13,8 @@
     <meta name="apple-mobile-web-app-title" content="Glamp" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <link rel="stylesheet" href="/style.css" />
+    <link rel="stylesheet" href="/mailroom.css" />
+    <link rel="stylesheet" href="/calendar.css" />
     <script type="module" src="/app.js"></script>
   </head>
   <body>
@@ -32,10 +34,8 @@
       <symbol id="i-book" viewBox="0 0 24 24">
         <path d="M4 7a2 2 0 0 1 2-2h4.2l2 2H18a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2Z" />
       </symbol>
-      <symbol id="i-board" viewBox="0 0 24 24">
-        <rect x="3.5" y="4" width="7" height="16" rx="2" />
-        <rect x="13.5" y="4" width="7" height="11" rx="2" />
-      </symbol>
+      <symbol id="i-inbox" viewBox="0 0 24 24"><path d="m3 13 3-8h12l3 8v5.5A1.5 1.5 0 0 1 19.5 20h-15A1.5 1.5 0 0 1 3 18.5Z"/><path d="M3 13h5l1.6 3h4.8l1.6-3h5"/></symbol>
+      <symbol id="i-more" viewBox="0 0 24 24"><g fill="currentColor" stroke="none"><circle cx="5" cy="12" r="1.75"/><circle cx="12" cy="12" r="1.75"/><circle cx="19" cy="12" r="1.75"/></g></symbol>
       <symbol id="i-task" viewBox="0 0 24 24">
         <rect x="3.5" y="3.5" width="17" height="17" rx="4" />
         <path d="m8 12.2 2.7 2.8 5.6-6" />
@@ -98,15 +98,22 @@
       </symbol>
     </svg>
 
-    <header class="masthead">
-      <div class="shell mast-inner">
-        <div class="brand-group">
-          <button id="brand-home" class="brand" type="button" title="Home &amp; refresh">
-            <img class="brand-logo" src="/icons/glamp.svg" alt="" width="28" height="28" />
-            <span class="brand-name">Glamp</span>
-          </button>
+    <div class="mail-app">
+    <header class="mail-bar">
+      <button id="brand-home" class="mail-brand" type="button" aria-label="Glamp home">
+        <img src="/icons/glamp.svg" width="28" height="28" alt="" />Glamp
+      </button>
+      <span id="private-label" class="pill-tag">Private</span>
+      <details id="account" class="workspace-menu" hidden>
+        <summary aria-label="Workspace menu" title="Workspace menu"><svg class="icon" aria-hidden="true"><use href="#i-more" /></svg></summary>
+        <div class="workspace-menu-panel">
+          <button id="add" class="btn ghost" type="button"><svg class="icon" aria-hidden="true"><use href="#i-plus" /></svg>New card</button>
+        <button id="open-archive" class="btn ghost" type="button" hidden>
+          <svg class="icon" aria-hidden="true"><use href="#i-archive" /></svg><span>Archive</span>
+        </button>
+          <div class="menu-settings" id="filter-bar">
           <div id="project-switcher" class="project-switcher" hidden>
-            <span class="project-sep" aria-hidden="true">/</span>
+            <span>Project</span>
             <label class="project-select-wrap">
               <span class="sr-only">Switch project</span>
               <select id="project-select" aria-label="Switch project">
@@ -117,28 +124,50 @@
               <svg class="icon" aria-hidden="true"><use href="#i-plus" /></svg>
             </button>
           </div>
-        </div>
-        <nav id="views" class="views" aria-label="Workspace views" hidden>
-          <button data-view="docs" aria-current="page" type="button">
-            <svg class="icon" aria-hidden="true"><use href="#i-book" /></svg><span>Notes</span>
-          </button>
-          <button data-view="todos" type="button">
-            <svg class="icon" aria-hidden="true"><use href="#i-task" /></svg><span>To-dos</span>
-          </button>
-          <button data-view="board" type="button">
-            <svg class="icon" aria-hidden="true"><use href="#i-board" /></svg><span>Board</span>
-          </button>
-          <button data-view="calendar" type="button">
-            <svg class="icon" aria-hidden="true"><use href="#i-calendar" /></svg><span>Calendar</span>
-          </button>
-          <button data-view="activity" type="button">
-            <svg class="icon" aria-hidden="true"><use href="#i-activity" /></svg><span>Activity</span>
-          </button>
-        </nav>
-        <span id="private-label" class="pill-tag header-right">
-          <svg class="icon" aria-hidden="true"><use href="#i-lock" /></svg> Private
-        </span>
-        <div id="account" class="header-right" hidden>
+            <div class="filter-chips" role="group" aria-label="Filter cards">
+              <label class="filter-chip" id="chip-type-wrap">
+                <span class="chip-prefix">Type:</span>
+                <select id="filter-type" aria-label="Filter by task or note">
+                  <option value="all">All</option>
+                  <option value="task">Tasks</option>
+                  <option value="note">Notes</option>
+                </select>
+              </label>
+              <label class="filter-chip" id="chip-time-wrap">
+                <span class="chip-prefix">Time:</span>
+                <select id="filter-time" aria-label="Filter by schedule">
+                  <option value="all">All</option>
+                  <option value="today">Today</option>
+                  <option value="upcoming">Upcoming</option>
+                  <option value="past">Past</option>
+                  <option value="unscheduled">Unscheduled</option>
+                </select>
+              </label>
+              <label class="filter-chip" id="chip-status-wrap">
+                <span class="chip-prefix">Status:</span>
+                <select id="filter-status" aria-label="Filter by status">
+                  <option value="all">All</option>
+                  <option value="open">Open</option>
+                  <option value="review">Review</option>
+                  <option value="done">Done</option>
+                </select>
+              </label>
+              <label class="filter-chip" id="chip-agent-wrap">
+                <span class="chip-prefix">Agent:</span>
+                <select id="filter-agent" aria-label="Filter by agent or author">
+                  <option value="all">All</option>
+                </select>
+              </label>
+              <button id="mark-all-read" class="chip-reset" type="button" hidden>Mark all read</button>
+              <button id="filter-clear" class="chip-reset" type="button" hidden>Reset</button>
+            </div>
+            <label id="search-wrap" class="search">
+              <svg class="icon" aria-hidden="true"><use href="#i-search" /></svg>
+              <span class="sr-only">Search cards</span>
+              <input id="search" type="search" placeholder="Search…" autocomplete="off" />
+            </label>
+          </div>
+
           <button id="refresh-app" class="btn ghost" type="button" title="Hard refresh">
             <svg class="icon" aria-hidden="true"><use href="#i-refresh" /></svg><span>Refresh</span>
           </button>
@@ -152,10 +181,15 @@
             <svg class="icon" aria-hidden="true"><use href="#i-exit" /></svg><span>Sign out</span>
           </button>
         </div>
-      </div>
+      </details>
     </header>
+    <nav id="views" class="mail-rail" aria-label="Workspace views" hidden>
+      <button data-view="inbox" aria-current="page" type="button"><svg class="icon" aria-hidden="true"><use href="#i-inbox" /></svg>Inbox</button>
+      <button data-view="calendar" type="button"><svg class="icon" aria-hidden="true"><use href="#i-calendar" /></svg>Calendar</button>
+      <button data-view="activity" type="button"><svg class="icon" aria-hidden="true"><use href="#i-activity" /></svg>Activity</button>
+    </nav>
 
-    <main id="main" class="shell" tabindex="-1">
+    <main id="main" class="mail-main" tabindex="-1">
       <p id="boot" class="boot quiet" role="status">Opening workspace…</p>
       <noscript><p class="boot">Enable JavaScript to open this workspace.</p></noscript>
 
@@ -188,78 +222,38 @@
         </div>
       </section>
 
-      <section id="workspace" class="workspace-sheet" hidden aria-labelledby="workspace-title">
-        <div class="sheet-header">
-          <div class="sheet-title-group">
-            <svg id="view-icon" class="icon title-icon" aria-hidden="true"><use href="#i-book" /></svg>
-            <h1 id="workspace-title" tabindex="-1">Notes</h1>
-            <span class="count" id="card-count"></span>
+      <section id="workspace" hidden aria-label="Workspace">
+        <section id="inbox-view" class="mail-inbox" aria-label="Inbox" hidden>
+          <div class="mail-queue">
+            <header class="queue-heading"><h1 tabindex="-1">Inbox</h1>
+              <div class="mail-filters" role="group" aria-label="Filter inbox">
+                <button id="filter-unread" data-filter="unread" aria-pressed="true" type="button">Unread</button>
+                <button id="filter-all" data-filter="all" aria-pressed="false" type="button">All</button>
+              </div>
+            </header>
+            <div class="queue-scroll"><ul id="mail-list" aria-label="Messages"></ul></div>
           </div>
-          <div class="sheet-header-actions">
-            <button id="add" class="btn outline" type="button">
-              <svg class="icon" aria-hidden="true"><use href="#i-plus" /></svg><span id="add-label">Add Notes</span>
-            </button>
-          </div>
-        </div>
-
-        <div class="sheet-body">
-          <div id="filter-bar" class="filter-bar">
-            <div class="filter-chips" role="group" aria-label="Filter cards">
-              <label class="filter-chip" id="chip-type-wrap">
-                <span class="chip-prefix">Task:</span>
-                <select id="filter-type" aria-label="Filter by task or note">
-                  <option value="all">All</option>
-                  <option value="task">Tasks</option>
-                  <option value="note">Notes</option>
-                </select>
-              </label>
-              <label class="filter-chip" id="chip-time-wrap">
-                <span class="chip-prefix">Time:</span>
-                <select id="filter-time" aria-label="Filter by schedule">
-                  <option value="all">All</option>
-                  <option value="today">Today</option>
-                  <option value="upcoming">Upcoming</option>
-                  <option value="past">Past</option>
-                  <option value="unscheduled">Unscheduled</option>
-                </select>
-              </label>
-              <label class="filter-chip" id="chip-status-wrap">
-                <span class="chip-prefix">Status:</span>
-                <select id="filter-status" aria-label="Filter by status">
-                  <option value="all">All</option>
-                  <option value="open">Open</option>
-                  <option value="review">Review</option>
-                  <option value="done">Done</option>
-                </select>
-              </label>
-              <label class="filter-chip" id="chip-agent-wrap">
-                <span class="chip-prefix">Agent:</span>
-                <select id="filter-agent" aria-label="Filter by agent or author">
-                  <option value="all">All</option>
-                </select>
-              </label>
-              <button id="filter-unread" class="filter-chip chip-toggle" type="button" aria-pressed="false" hidden>
-                <span class="unread-dot" aria-hidden="true"></span><span>Unread</span><span id="unread-count" class="chip-count"></span>
-              </button>
-              <button id="mark-all-read" class="chip-reset" type="button" hidden>Mark all read</button>
-              <button id="filter-clear" class="chip-reset" type="button" hidden>Reset</button>
+          <section class="mail-reader" aria-label="Reading pane">
+            <div class="reader-tools">
+              <button type="button" id="mail-back"><svg class="icon" aria-hidden="true"><use href="#i-prev" /></svg>Inbox</button>
+              <div class="mail-stepper">
+                <button type="button" id="mail-prev" aria-label="Previous message" title="Previous message"><svg class="icon" aria-hidden="true"><use href="#i-prev" /></svg></button>
+                <button type="button" id="mail-next" aria-label="Next message" title="Next message"><svg class="icon" aria-hidden="true"><use href="#i-next" /></svg></button>
+              </div>
             </div>
-            <label id="search-wrap" class="search">
-              <svg class="icon" aria-hidden="true"><use href="#i-search" /></svg>
-              <span class="sr-only">Search cards</span>
-              <input id="search" type="search" placeholder="Search…" autocomplete="off" />
-            </label>
-          </div>
-
-          <h2 id="view-title" class="sr-only">Notes</h2>
-          <div id="results" aria-labelledby="view-title"></div>
-        </div>
+            <div class="reader-scroll"><article class="mail-letter" id="letter" aria-labelledby="letter-title"></article></div>
+          </section>
+        </section>
+        <section id="view-page" class="view-page" aria-labelledby="workspace-title" hidden>
+          <h1 id="workspace-title" tabindex="-1"></h1>
+          <div id="results"></div>
+        </section>
       </section>
 
       <section id="doc-view" class="workspace-sheet doc-sheet" hidden aria-labelledby="doc-title">
         <div class="doc-topbar">
           <button id="doc-back" class="btn ghost" type="button">
-            <svg class="icon" aria-hidden="true"><use href="#i-prev" /></svg><span id="doc-back-label">Back to Notes</span>
+            <svg class="icon" aria-hidden="true"><use href="#i-prev" /></svg><span id="doc-back-label">Back to Inbox</span>
           </button>
           <div class="doc-topbar-right">
             <span id="doc-save-state" class="doc-save-state" aria-live="polite"></span>
@@ -270,15 +264,7 @@
       </section>
     </main>
 
-    <footer class="shell colophon">
-      <span><img class="brand-logo small" src="/icons/glamp.svg" alt="" width="16" height="16" /> Glamp</span>
-      <div class="colophon-right">
-        <button id="open-archive" class="footer-link" type="button" hidden>
-          <svg class="icon" aria-hidden="true"><use href="#i-archive" /></svg><span>Archive</span>
-        </button>
-        <span class="colophon-note">Notes, plans &amp; to-dos</span>
-      </div>
-    </footer>
+    </div>
 
     <dialog id="dialog" aria-labelledby="dialog-title">
       <div class="dialog-bar">

@@ -1,0 +1,156 @@
+/* Mailroom's deadline calendar. Grid stays seven columns on every viewport. */
+.deadline-calendar {
+  --cal-muted: #626974;
+  --cal-accent: #264d89;
+  --cal-line: #e3e5e8;
+  min-width: 0;
+  color: #1c1e21;
+}
+.deadline-calendar .cal-head,
+.deadline-calendar .cal-actions {
+  display: flex;
+  align-items: center;
+}
+.deadline-calendar .cal-head {
+  justify-content: space-between;
+  gap: 10px;
+  margin: 22px 0 8px;
+}
+.deadline-calendar .cal-head h2 {
+  margin: 0;
+  font-size: 16px;
+  line-height: 1.3;
+  font-weight: 600;
+  letter-spacing: -.018em;
+}
+.deadline-calendar .cal-actions { gap: 4px; }
+.deadline-calendar .cal-actions button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: transparent;
+  color: inherit;
+  box-shadow: none;
+  border: 0;
+  border-radius: 6px;
+  min-height: 40px;
+  min-width: 40px;
+  padding: 0;
+}
+.deadline-calendar button.cal-today {
+  padding: 0 10px;
+  font: 480 13px/1.4 var(--sans, sans-serif);
+}
+.deadline-calendar .cal-actions button:not(:disabled):hover,
+.deadline-calendar .cal-day:hover,
+.deadline-calendar .deadline-link:hover { background: #f6f7f8; }
+.deadline-calendar .cal-actions button:disabled { cursor: default; }
+.deadline-calendar .cal-actions .icon { width: 15px; height: 15px; }
+.deadline-calendar .cal-month-grid {
+  width: 100%;
+  table-layout: fixed;
+  border-collapse: collapse;
+  font-variant-numeric: tabular-nums;
+}
+.deadline-calendar .cal-month-grid th {
+  height: 32px;
+  text-align: left;
+  padding: 0 7px;
+  font-size: 12px;
+  color: var(--cal-muted);
+  font-weight: 500;
+}
+.deadline-calendar .cal-month-grid td {
+  padding: 0;
+  border: 1px solid var(--cal-line);
+  vertical-align: top;
+}
+.deadline-calendar .cal-month-grid td:empty { background: #fafafa; }
+.deadline-calendar .cal-day {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  align-items: flex-start;
+  width: 100%;
+  height: 70px;
+  text-align: left;
+  padding: 6px 7px;
+  font: inherit;
+  font-size: 13px;
+  line-height: 1.5;
+  background: white;
+  border: 0;
+  border-radius: 0;
+  touch-action: manipulation;
+}
+.deadline-calendar .cal-day[aria-pressed='true'] {
+  background: #f1f3f5;
+  box-shadow: inset 0 0 0 1.5px #686e76;
+}
+.deadline-calendar :is(button, a):focus-visible {
+  outline: 2px solid var(--cal-accent);
+  outline-offset: 2px;
+}
+.deadline-calendar .cal-day:focus-visible { outline-offset: -3px; }
+.deadline-calendar .cal-day[aria-current='date'] .day-number {
+  font-weight: 700;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.deadline-calendar .day-mark {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  max-width: 100%;
+  color: var(--cal-accent);
+  font-size: 11px;
+  line-height: 1.3;
+}
+.deadline-calendar .day-mark::before {
+  content: '';
+  width: 5px;
+  height: 5px;
+  flex: none;
+  border-radius: 50%;
+  background: currentColor;
+}
+.deadline-calendar .day-subject {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
+.deadline-calendar .cal-selection { margin-top: 20px; }
+.deadline-calendar .cal-selection h3 {
+  font-size: 14px;
+  font-weight: 600;
+  margin: 0 0 6px;
+}
+.deadline-calendar .cal-empty { margin: 0; color: var(--cal-muted); font-size: 13px; }
+.deadline-calendar .due-list { list-style: none; padding: 0; margin: 0; }
+.deadline-calendar .deadline-link {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 4px 22px;
+  padding: 12px 0;
+  border-bottom: 1px solid var(--cal-line);
+  color: inherit;
+  text-decoration: none;
+}
+.deadline-calendar .deadline-title { font-size: 15px; font-weight: 550; overflow-wrap: anywhere; }
+.deadline-calendar .deadline-status { margin-left: auto; font-size: 12px; color: var(--cal-muted); }
+@media (max-width: 819px) {
+  .deadline-calendar .cal-head { margin: 10px 0 5px; }
+  .deadline-calendar .cal-actions button { min-width: 44px; min-height: 44px; }
+  .deadline-calendar .cal-month-grid th { padding: 0; text-align: center; }
+  .deadline-calendar .cal-day { align-items: center; height: 48px; padding: 7px 0 4px; gap: 2px; font-size: 14px; }
+  .deadline-calendar .day-mark { min-height: 6px; }
+  .deadline-calendar .day-subject { display: none; }
+  .deadline-calendar .cal-selection { margin-top: 17px; }
+}
+@media (forced-colors: active) {
+  .deadline-calendar .cal-day[aria-pressed='true'] .day-number { outline: 1px solid SelectedItem; }
+  .deadline-calendar .day-mark::before { border: 2px solid LinkText; }
+}

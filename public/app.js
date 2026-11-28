@@ -1,21 +1,16 @@
+import { newestFirst, messageRow, letterContents } from './mailroom.js';
 import { enablePush } from './push.js';
+import { deadlineMonth, monthStart, shiftDay } from './calendar.js';
 import { createMarkdownEditor, safeHref } from './vendor/editor.js';
 
 const $ = (id) => document.getElementById(id);
 const dialog = $('dialog');
 const statuses = { open: 'Ongoing', review: 'Review', done: 'Done' };
-const views = {
-  docs: { title: 'Notes', icon: 'book', addLabel: 'Add Notes' },
-  todos: { title: 'To-dos', icon: 'task', addLabel: 'Add To-do' },
-  board: { title: 'Board', icon: 'board', addLabel: 'Add Card' },
-  calendar: { title: 'Calendar', icon: 'calendar', addLabel: 'Add Card' },
-  activity: { title: 'Activity', icon: 'activity', addLabel: 'Add Notes' },
-  archive: { title: 'Archive', icon: 'archive', addLabel: 'Add Notes' },
-};
+const views = { inbox: 'Inbox', calendar: 'Calendar', activity: 'Activity', archive: 'Archive' };
 const state = {
   owner: false,
   epoch: 0,
-  view: 'docs',
+  view: 'inbox',
   cards: [],
   activity: [],
   activityWatermark: '',
@@ -24,9 +19,7 @@ const state = {
   project: 'all',
   loaded: false,
   loadError: '',
-  month: new Date(),
   selectedDay: '',
-  todoDay: '',
   filters: {
     type: 'all',
     time: 'all',
@@ -100,22 +93,9 @@ function markAllCardsRead() {
   saveReadState();
 }
 function syncUnreadControls() {
-  const unreadBtn = $('filter-unread');
-  const countEl = $('unread-count');
-  const markAllBtn = $('mark-all-read');
-  const hide = state.view === 'archive' || state.view === 'activity';
-  if (hide) {
-    unreadBtn.hidden = true;
-    markAllBtn.hidden = true;
-    return;
-  }
-  const scoped = applyFilters(state.cards, { ignoreUnread: true });
-  const unreadTotal = scoped.filter(isCardUnread).length;
-  unreadBtn.hidden = unreadTotal === 0 && !state.filters.unread;
-  unreadBtn.classList.toggle('active', state.filters.unread);
-  unreadBtn.setAttribute('aria-pressed', String(state.filters.unread));
-  countEl.textContent = unreadTotal > 0 ? String(unreadTotal) : '';
-  markAllBtn.hidden = unreadTotal === 0;
+  $('filter-unread').setAttribute('aria-pressed', String(state.filters.unread));
+  $('filter-all').setAttribute('aria-pressed', String(!state.filters.unread));
+  $('mark-all-read').hidden = state.view !== 'inbox' || !state.cards.some(isCardUnread);
 }
 const sessionChannel = typeof BroadcastChannel !== 'undefined' ? new BroadcastChannel('glamp-session') : null;
 const stale = Symbol('obsolete request');
@@ -123,7 +103,6 @@ const idPattern = /^[a-zA-Z0-9_-]{1,128}$/;
 const uri = (id) => `/?card=${encodeURIComponent(id)}`;
 const cardAPI = (id) => `/api/cards/${encodeURIComponent(id)}`;
 const dateFormat = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
-const monthFormat = new Intl.DateTimeFormat(undefined, { month: 'long', year: 'numeric' });
 const dayKey = (d) =>
   `${String(d.getFullYear()).padStart(4, '0')}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 const localDate = (key) => new Date(`${key}T12:00:00`);
@@ -136,17 +115,21 @@ function displayDate(date) {
   return Number.isFinite(date.valueOf()) ? dateFormat.format(date) : '—';
 }
 function scheduleText(card) {
-  const start = card.startingDate,
-    end = card.endingDate;
-  if (start && end && start !== end)
-    return `${displayDate(localDate(start))} – ${displayDate(localDate(end))}`;
-  return start || end ? `${start ? 'Scheduled' : 'Due'} ${displayDate(localDate(start || end))}` : '';
+  return [
+    card.startingDate && `Starts ${displayDate(localDate(card.startingDate))}`,
+    card.endingDate && `Due ${displayDate(localDate(card.endingDate))}`,
+  ].filter(Boolean).join(' · ');
 }
 function cardTimeBucket(card, now = new Date()) {
+  const today = dayKey(now);
+  if (state.view === 'calendar') {
+    const due = card.endingDate;
+    if (!due) return 'unscheduled';
+    return due === today ? 'today' : due > today ? 'upcoming' : 'past';
+  }
   const start = card.startingDate || card.endingDate;
   const end = card.endingDate || card.startingDate;
   if (!start) return 'unscheduled';
-  const today = dayKey(now);
   if (start <= today && today <= end) return 'today';
   if (start > today) return 'upcoming';
   return 'past';
@@ -279,48 +262,9 @@ const json = (method, value) => ({
   body: JSON.stringify(value),
 });
 
-const FILTERS_STORAGE_KEY = 'glamp:view-filters:v1';
-const validFilterTypes = new Set(['all', 'task', 'note']);
-const validFilterTimes = new Set(['all', 'today', 'upcoming', 'past', 'unscheduled']);
-const validFilterStatuses = new Set(['all', 'open', 'review', 'done']);
-
-function defaultFiltersFor(view) {
-  return {
-    type: 'all',
-    time: view === 'todos' ? 'today' : 'all',
-    status: 'all',
-    agent: 'all',
-    unread: false,
-  };
-}
-function normalizeViewFilters(view, raw) {
-  const base = defaultFiltersFor(view);
-  if (!raw || typeof raw !== 'object') return base;
-  return {
-    type: validFilterTypes.has(raw.type) ? raw.type : base.type,
-    time: validFilterTimes.has(raw.time) ? raw.time : base.time,
-    status: validFilterStatuses.has(raw.status) ? raw.status : base.status,
-    agent: typeof raw.agent === 'string' && raw.agent ? raw.agent : 'all',
-    unread: Boolean(raw.unread),
-  };
-}
-function loadSavedViewFilters() {
-  try {
-    const raw = localStorage.getItem(FILTERS_STORAGE_KEY);
-    if (raw) {
-      const parsed = JSON.parse(raw);
-      if (parsed && typeof parsed === 'object') return parsed;
-    }
-  } catch { /* ignore storage restrictions */ }
-  return {};
-}
-let savedViewFilters = loadSavedViewFilters();
-function persistCurrentViewFilters() {
-  savedViewFilters[state.view] = { ...state.filters };
-  try {
-    localStorage.setItem(FILTERS_STORAGE_KEY, JSON.stringify(savedViewFilters));
-  } catch { /* ignore storage quota or private-mode errors */ }
-}
+const defaultFilters = view => ({ type: 'all', time: 'all', status: 'all', agent: 'all', unread: view === 'inbox' });
+const viewFilters = new Map();
+function persistCurrentViewFilters() { viewFilters.set(state.view, { ...state.filters }); }
 function syncFilterInputs() {
   $('filter-type').value = state.filters.type;
   $('filter-time').value = state.filters.time;
@@ -331,14 +275,12 @@ function syncFilterInputs() {
   syncFilterChips();
 }
 function loadFiltersForView(view) {
-  state.todoDay = '';
-  state.filters = normalizeViewFilters(view, savedViewFilters[view]);
+  state.filters = { ...(viewFilters.get(view) || defaultFilters(view)) };
   syncFilterInputs();
 }
 
 function resetFilters(persist = true) {
-  state.todoDay = '';
-  state.filters = { type: 'all', time: 'all', status: 'all', agent: 'all', unread: false };
+  state.filters = defaultFilters(state.view);
   if (persist) persistCurrentViewFilters();
   syncFilterInputs();
 }
@@ -409,23 +351,13 @@ function syncAgentOptions() {
 }
 
 function syncFilterChips() {
-  const isTodos = state.view === 'todos';
-  const isBoard = state.view === 'board';
-  const isActivity = state.view === 'activity';
-  $('chip-type-wrap').hidden = isTodos || isActivity;
-  $('chip-time-wrap').hidden = isActivity;
-  $('chip-status-wrap').hidden = isBoard || isActivity;
-  $('chip-type-wrap').classList.toggle('active', !isTodos && !isActivity && state.filters.type !== 'all');
-  $('chip-time-wrap').classList.toggle('active', !isActivity && state.filters.time !== 'all');
-  $('chip-status-wrap').classList.toggle('active', !isBoard && !isActivity && state.filters.status !== 'all');
+  for (const key of ['type', 'time', 'status']) {
+    const chip = $(`chip-${key}-wrap`);
+    chip.hidden = state.view === 'activity';
+    chip.classList.toggle('active', state.filters[key] !== 'all');
+  }
   $('chip-agent-wrap').classList.toggle('active', state.filters.agent !== 'all');
-  const active =
-    (!isTodos && !isActivity && state.filters.type !== 'all') ||
-    (!isActivity && state.filters.time !== 'all') ||
-    (!isBoard && !isActivity && state.filters.status !== 'all') ||
-    state.filters.agent !== 'all' ||
-    (!isActivity && state.view !== 'archive' && state.filters.unread);
-  $('filter-clear').hidden = !active;
+  $('filter-clear').hidden = !hasActiveFilters();
   syncUnreadControls();
 }
 
@@ -442,6 +374,7 @@ function lock(reason = '') {
     activeEditor.destroy();
     activeEditor = null;
   }
+  activeFlushSave = null;
   state.owner = false;
   state.loaded = false;
   state.cards = [];
@@ -451,10 +384,15 @@ function lock(reason = '') {
   state.projects = [];
   state.project = 'all';
   state.loadError = '';
-  state.view = 'docs';
-  state.month = new Date();
+  state.view = 'inbox';
+  clearReading();
+  viewFilters.clear();
+  $('account').open = false;
+  $('letter').replaceChildren();
+  $('mail-list').replaceChildren();
+  $('project-select').replaceChildren();
+  $('filter-agent').replaceChildren();
   state.selectedDay = '';
-  state.todoDay = '';
   resetFilters(false);
   $('workspace').hidden = true;
   $('doc-view').hidden = true;
@@ -471,7 +409,6 @@ function lock(reason = '') {
   sheetMessage('');
   $('search').value = '';
   $('token').value = '';
-  $('card-count').textContent = '';
   $('login-error').textContent = reason;
   $('push').lastElementChild.textContent = 'Enable push';
   $('push').disabled = false;
@@ -503,8 +440,8 @@ async function checkSession(restore = false) {
     $('account').hidden = false;
     $('open-archive').hidden = false;
     loadFiltersForView(state.view);
-    refresh();
-    syncLocation();
+    const arrival = performance.getEntriesByType('navigation')[0]?.type === 'navigate';
+    syncLocation(arrival);
     $('login').disabled = false;
   } catch (error) {
     if (error !== stale && check === authVersion) lock(message(error));
@@ -589,6 +526,8 @@ $('push').addEventListener('click', async () => {
 
 $('project-select').addEventListener('change', (e) => {
   state.project = e.target.value;
+  resetReadingForFilters();
+  syncFilterChips();
   render();
 });
 $('new-project').addEventListener('click', () => showNewProject());
@@ -599,11 +538,7 @@ $('brand-home').addEventListener('click', () => {
     return;
   }
   if (dialog.open) closeDialog();
-  state.view = 'docs';
-  if (!$('doc-view').hidden) closeDoc(true);
-  loadFiltersForView(state.view);
-  refresh();
-  window.scrollTo({ top: 0, behavior: 'smooth' });
+  goView('inbox', { home: true });
 });
 $('refresh-app').addEventListener('click', async () => {
   const btn = $('refresh-app');
@@ -625,54 +560,38 @@ $('refresh-app').addEventListener('click', async () => {
   }
 });
 
-// Filter chips (persisted per view in localStorage)
-$('filter-type').addEventListener('change', (e) => {
-  state.filters.type = e.target.value;
-  persistCurrentViewFilters();
-  syncFilterChips();
-  render();
-});
-$('filter-time').addEventListener('change', (e) => {
-  state.todoDay = '';
-  state.filters.time = e.target.value;
-  persistCurrentViewFilters();
-  syncFilterChips();
-  render();
-});
-$('filter-status').addEventListener('change', (e) => {
-  state.filters.status = e.target.value;
-  persistCurrentViewFilters();
-  syncFilterChips();
-  render();
-});
-$('filter-agent').addEventListener('change', (e) => {
-  state.filters.agent = e.target.value;
-  persistCurrentViewFilters();
-  syncFilterChips();
-  render();
-});
-$('filter-unread').addEventListener('click', () => {
-  state.filters.unread = !state.filters.unread;
-  persistCurrentViewFilters();
-  syncFilterChips();
-  render();
-});
+for (const key of ['type', 'time', 'status', 'agent']) {
+  $(`filter-${key}`).addEventListener('change', e => {
+    state.filters[key] = e.target.value;
+    persistCurrentViewFilters();
+    resetReadingForFilters();
+    syncFilterChips();
+    render();
+  });
+}
+for (const key of ['unread', 'all']) {
+  $(`filter-${key}`).addEventListener('click', () => {
+    state.filters.unread = key === 'unread';
+    persistCurrentViewFilters();
+    resetReadingForFilters();
+    render();
+  });
+}
 $('mark-all-read').addEventListener('click', () => {
   markAllCardsRead();
-  if (state.filters.unread) {
-    state.filters.unread = false;
-    persistCurrentViewFilters();
-  }
-  syncFilterChips();
+  resetReadingForFilters();
   render();
   notify('All cards marked as read.');
 });
 $('filter-clear').addEventListener('click', () => {
-  resetFilters(true);
-  render();
+  $('search').value = '';
+  state.project = 'all';
+  resetFilters();
+  resetReadingForFilters();
+  refresh();
 });
 
-// A single server query feeds every view, including calendar, board, and activity.
+// Server search feeds all card views. Activity has its own authenticated event stream.
 async function refresh() {
   const version = ++listVersion;
   const query = $('search').value.trim();
@@ -719,6 +638,8 @@ async function refresh() {
   }
 }
 $('search').addEventListener('input', () => {
+  resetReadingForFilters();
+  syncFilterChips();
   if (state.view === 'activity') {
     render();
     return;
@@ -730,30 +651,40 @@ $('search').addEventListener('input', () => {
   render();
   searchTimer = setTimeout(refresh, 170);
 });
-$('views').addEventListener('click', (e) => {
+function goView(view, { home = false, push = true } = {}) {
+  if (!state.owner || !Object.hasOwn(views, view)) return;
+  clearTimeout(searchTimer);
+  if (dialog.open) closeDialog();
+  if (!$('doc-view').hidden) closeDoc(false);
+  if (view === 'activity' && state.view !== 'activity') state.activityWatermark = readState.activitySeenAt || '';
+  state.view = view;
+  clearReading();
+  $('account').open = false;
+  $('search').value = '';
+  if (home) { state.project = 'all'; viewFilters.delete('inbox'); }
+  loadFiltersForView(view);
+  replaceCardURL(null, push);
+  $('main').scrollTop = 0;
+  return refresh();
+}
+$('views').addEventListener('click', e => {
   const tab = e.target.closest('[data-view]');
-  if (!tab) return;
-  const prevView = state.view;
-  state.view = tab.dataset.view;
-  if (state.view === 'activity' && prevView !== 'activity') {
-    state.activityWatermark = readState.activitySeenAt || '';
-  }
-  if (!$('doc-view').hidden) closeDoc(true);
-  loadFiltersForView(state.view);
-  if (prevView === 'archive' || state.view === 'activity') refresh();
-  else render();
+  if (tab) goView(tab.dataset.view);
 });
-$('open-archive').addEventListener('click', () => {
-  if (!state.owner) return;
-  const wasArchive = state.view === 'archive';
-  state.view = wasArchive ? 'docs' : 'archive';
-  if (!$('doc-view').hidden) closeDoc(true);
-  loadFiltersForView(state.view);
-  refresh();
-  window.scrollTo({ top: 0, behavior: 'smooth' });
-});
+$('open-archive').addEventListener('click', () => goView('archive'));
 $('doc-back').addEventListener('click', () => closeDoc(true));
-$('add').addEventListener('click', () => showEditor(null));
+$('add').addEventListener('click', () => { clearReading(); replaceCardURL(null); showEditor(null); });
+document.addEventListener('click', e => {
+  if (e.target.closest('#account > summary, #filter-bar')) return;
+  if ($('account').open) $('account').open = false;
+});
+document.addEventListener('keydown', e => {
+  if (e.key === 'Escape' && $('account').open) {
+    $('account').open = false;
+    $('account').querySelector('summary').focus();
+    e.preventDefault();
+  }
+});
 
 function empty(title, description, glyph, action) {
   const wrap = node('div', 'empty'),
@@ -765,47 +696,23 @@ function empty(title, description, glyph, action) {
 }
 
 function hasActiveFilters() {
-  const isTodos = state.view === 'todos';
-  const isBoard = state.view === 'board';
-  const isActivity = state.view === 'activity';
-  return (
-    Boolean($('search').value.trim()) ||
-    (!isTodos && !isActivity && state.filters.type !== 'all') ||
-    (!isActivity && state.filters.time !== 'all') ||
-    (!isBoard && !isActivity && state.filters.status !== 'all') ||
-    state.filters.agent !== 'all' ||
-    (!isActivity && state.view !== 'archive' && state.filters.unread)
-  );
+  return Boolean($('search').value.trim()) || state.project !== 'all' || ['type', 'time', 'status', 'agent'].some(key => state.filters[key] !== 'all');
 }
 
-function applyFilters(cards, { ignoreUnread = false, ignoreTime = false } = {}) {
+function applyFilters(cards) {
   const now = new Date();
   return cards.filter((card) => {
     if (state.project === '__unassigned__') {
       if (card.project) return false;
-    } else if (state.project !== 'all') {
-      if ((card.project || '').toLowerCase() !== state.project.toLowerCase()) return false;
-    }
-    if (state.view === 'todos' && !card.isTask) return false;
-    if (state.view !== 'todos') {
-      if (state.filters.type === 'note' && card.isTask) return false;
-      if (state.filters.type === 'task' && !card.isTask) return false;
-    }
-    if (state.view !== 'board' && state.filters.status !== 'all' && card.status !== state.filters.status)
-      return false;
-    if (!ignoreTime) {
-      if (state.view === 'todos' && state.todoDay) {
-        if (!entriesOn([card], state.todoDay).length) return false;
-      } else if (state.filters.time !== 'all' && cardTimeBucket(card, now) !== state.filters.time) {
-        return false;
-      }
-    }
+    } else if (state.project !== 'all' && (card.project || '').toLowerCase() !== state.project.toLowerCase()) return false;
+    if (state.filters.type === 'note' && card.isTask || state.filters.type === 'task' && !card.isTask) return false;
+    if (state.filters.status !== 'all' && card.status !== state.filters.status) return false;
+    if (state.filters.time !== 'all' && cardTimeBucket(card, now) !== state.filters.time) return false;
     if (state.filters.agent !== 'all') {
       const members = card.contributors || (card.author ? [card.author] : []);
       const assignedMatch = (card.assignee || '').toLowerCase() === state.filters.agent;
       if (!assignedMatch && !members.some((name) => name.toLowerCase() === state.filters.agent)) return false;
     }
-    if (!ignoreUnread && state.view !== 'archive' && state.filters.unread && !isCardUnread(card)) return false;
     return true;
   });
 }
@@ -829,43 +736,166 @@ function filterActivity(events) {
   });
 }
 
-function blankState() {
-  if (hasActiveFilters())
-    return empty(
-      'No matching notes',
-      'Try adjusting your search or filter selections.',
-      'search',
-      button('Clear filters', () => {
-        $('search').value = '';
-        resetFilters();
-        refresh();
-        $('search').focus();
-      }),
-    );
-  if (state.view === 'archive') {
-    return empty(
-      'Archive is empty',
-      'Archived cards are hidden from Notes, To-dos, Board, and Calendar and live here until restored.',
-      'archive',
-      button('Back to Notes', () => {
-        state.view = 'docs';
-        loadFiltersForView(state.view);
-        refresh();
-      }),
-    );
+// Selection is separate from unread state. Previewing does not acknowledge a card.
+// A reading session keeps its original order even after rows leave the Unread list.
+const mail = { id: '', opened: false, sequence: [], galleryKey: '', gallery: null };
+function clearReading() {
+  Object.assign(mail, { id: '', opened: false, sequence: [], galleryKey: '', gallery: null });
+}
+function resetReadingForFilters() {
+  if (state.view !== 'inbox') return;
+  clearReading();
+  if ($('doc-view').hidden) replaceCardURL(null);
+}
+function scopedMail() { return applyFilters(state.cards).filter(c => !c.archived).sort(newestFirst); }
+function visibleMail(cards) { return state.filters.unread ? cards.filter(isCardUnread) : cards; }
+function acknowledge(card) {
+  if (!isCardUnread(card)) return;
+  markCardRead(card);
+  if (!card.isTask) request(`${cardAPI(card.id)}/read`, { method: 'POST' }).catch(error => {
+    if (error === stale) return;
+    markCardUnread(card);
+    render();
+    notify(`Could not record the read: ${message(error)}`);
+  });
+}
+function selectLetter(card, { explicit = true, step = false, url = true } = {}) {
+  const ids = visibleMail(scopedMail()).map(c => c.id);
+  if (!step) mail.sequence = ids.includes(card.id) ? ids : [card.id, ...ids];
+  const wasOpen = mail.opened;
+  mail.id = card.id;
+  mail.opened = true;
+  if (explicit) acknowledge(card);
+  if (url) replaceCardURL(card.id, !wasOpen && !step);
+  render();
+  $('letter').parentElement.scrollTop = 0;
+  $('letter-title')?.focus({ preventScroll: true });
+}
+function backToMail() {
+  const id = mail.id;
+  clearReading();
+  replaceCardURL(null);
+  render();
+  ($('mail-list').querySelector(`[data-message="${CSS.escape(id)}"]`) || $('mail-list').querySelector('a') || $('filter-unread')).focus();
+}
+$('mail-back').addEventListener('click', backToMail);
+for (const [which, delta] of [['prev', -1], ['next', 1]]) {
+  $(`mail-${which}`).addEventListener('click', () => {
+    if (!mail.sequence.length) mail.sequence = visibleMail(scopedMail()).map(c => c.id);
+    const next = mail.sequence[mail.sequence.indexOf(mail.id) + delta];
+    const card = state.cards.find(c => c.id === next);
+    if (card) selectLetter(card, { step: true });
+  });
+}
+$('mail-list').addEventListener('click', e => {
+  const a = e.target.closest('a[data-message]');
+  if (!a || e.button || e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) return;
+  e.preventDefault();
+  const card = state.cards.find(c => c.id === a.dataset.message);
+  if (card) selectLetter(card);
+});
+$('mail-list').addEventListener('keydown', e => {
+  const a = e.target.closest('a[data-message]');
+  if (!a || e.ctrlKey || e.altKey || e.metaKey) return;
+  const rows = [...$('mail-list').querySelectorAll('a')], index = rows.indexOf(a);
+  const next = { ArrowUp: index - 1, ArrowDown: index + 1, Home: 0, End: rows.length - 1 }[e.key];
+  if (next !== undefined) { e.preventDefault(); rows[Math.max(0, Math.min(rows.length - 1, next))]?.focus(); }
+  else if (e.key === ' ') { e.preventDefault(); a.click(); }
+});
+$('inbox-view').addEventListener('keydown', e => {
+  if (e.key === 'Escape' && mail.opened) { e.preventDefault(); backToMail(); }
+});
+function letterGallery(card) {
+  const key = `${card.id}:${card.updatedAt}`;
+  if (mail.galleryKey === key && mail.gallery) return mail.gallery;
+  const gallery = node('div', 'mail-gallery');
+  mail.gallery = gallery;
+  mail.galleryKey = key;
+  request(`${cardAPI(card.id)}/images`).then(({ images }) => {
+    if (mail.gallery !== gallery) return;
+    for (const item of images) {
+      const url = safeImageURL(item.url);
+      if (!url) continue;
+      const figure = node('figure'), img = node('img');
+      img.loading = 'lazy';
+      img.alt = item.caption || item.name || 'Card attachment';
+      img.src = url;
+      figure.append(img);
+      if (item.caption) figure.append(node('figcaption', '', item.caption));
+      gallery.append(figure);
+    }
+  }).catch(error => {
+    if (error !== stale && mail.gallery === gallery) gallery.append(node('p', 'help', 'Attachments could not be loaded.'));
+  });
+  return gallery;
+}
+function pinLetter(card) {
+  if (!mail.sequence.length) mail.sequence = visibleMail(scopedMail()).map(c => c.id);
+  if (!mail.opened) replaceCardURL(card.id, true);
+  mail.opened = true;
+}
+function letterActions(card) {
+  const actions = node('div', 'mail-actions');
+  if (card.isTask) {
+    const done = card.status === 'done';
+    const task = button(done ? 'Reopen task' : 'Mark done', async () => {
+      pinLetter(card);
+      task.disabled = true;
+      try {
+        const { card: saved } = await request(cardAPI(card.id), json('PATCH', { status: done ? 'open' : 'done' }));
+        markCardRead(saved);
+        syncCardInState(saved);
+        render();
+        if (mail.id === saved.id) $('mail-task-action')?.focus({ preventScroll: true });
+        notify(done ? 'Task reopened.' : 'Task marked done.');
+      } catch (error) { if (error !== stale) { task.disabled = false; notify(message(error)); } }
+    }, done ? '' : 'mail-primary', done ? 'refresh' : 'check');
+    task.id = 'mail-task-action';
+    actions.append(task);
   }
-  const tasks = state.view === 'todos';
-  const inProject = state.project !== 'all' && state.project !== '__unassigned__';
-  return empty(
-    inProject
-      ? `No ${tasks ? 'to-dos' : 'notes'} in ${state.project}`
-      : tasks ? 'No to-dos yet' : 'No notes yet',
-    tasks
-      ? 'Add your first to-do card to start tracking tasks.'
-      : 'Add your first note, plan, or to-do card.',
-    tasks ? 'task' : 'book',
-    button(tasks ? 'Add To-do' : 'Add Notes', () => showEditor(null), 'btn primary', 'plus'),
-  );
+  const readButton = button(isCardUnread(card) ? 'Mark read' : 'Mark unread', () => {
+    pinLetter(card);
+    if (isCardUnread(card)) acknowledge(card); else markCardUnread(card);
+    render();
+    $('mail-read-action')?.focus({ preventScroll: true });
+  }, 'mail-secondary');
+  readButton.id = 'mail-read-action';
+  actions.append(readButton, button('Open editor', () => {
+    replaceCardURL(card.id, true, true);
+    openCard(card.id);
+  }, 'mail-secondary', 'edit'));
+  return actions;
+}
+function renderInbox() {
+  const list = $('mail-list'), letter = $('letter');
+  const scoped = scopedMail(), rows = visibleMail(scoped);
+  let card = scoped.find(c => c.id === mail.id);
+  if ((!mail.opened && !rows.includes(card)) || !card) card = rows[0];
+  if (!card || card.id !== mail.id) { clearReading(); mail.id = card?.id || ''; }
+  if (mail.sequence.length) {
+    const scopedIds = new Set(scoped.map(c => c.id));
+    mail.sequence = mail.sequence.filter(id => scopedIds.has(id));
+  }
+  const ids = mail.sequence.length ? mail.sequence : rows.map(c => c.id), index = ids.indexOf(mail.id);
+  $('mail-prev').disabled = !state.loaded || index < 1;
+  $('mail-next').disabled = !state.loaded || index < 0 || index === ids.length - 1;
+  $('inbox-view').classList.toggle('show-letter', !!card && mail.opened && state.loaded);
+  list.setAttribute('aria-busy', String(!state.loaded && !state.loadError));
+  list.replaceChildren();
+  if (!state.loaded || state.loadError) {
+    const loading = node('li', 'mail-placeholder', state.loadError || 'Loading inbox…');
+    if (state.loadError) loading.append(' ', button('Try again', refresh));
+    list.append(loading);
+    letter.replaceChildren();
+    return;
+  }
+  for (const row of rows) list.append(messageRow(row, { current: row.id === mail.id, unread: isCardUnread(row), showDot: !state.filters.unread, node, href: uri(row.id) }));
+  if (!rows.length) list.append(node('li', 'mail-placeholder', hasActiveFilters() ? 'No messages match your filters.' : state.filters.unread ? 'No unread messages.' : 'No messages yet.'));
+  if (!card) {
+    const title = node('h2', '', hasActiveFilters() ? 'No matching messages.' : state.filters.unread ? 'You’re all caught up.' : 'Your inbox is empty.');
+    title.id = 'letter-title';
+    letter.replaceChildren(title, node('p', 'mail-intro', hasActiveFilters() ? 'Change your filters in the workspace menu.' : state.filters.unread ? 'Choose All to revisit a message.' : 'Create a card from the workspace menu.'));
+  } else letter.replaceChildren(...letterContents(card, { node, renderBody, actions: letterActions(card), gallery: letterGallery(card) }));
 }
 
 function render() {
@@ -874,380 +904,44 @@ function render() {
     if (tab.dataset.view === state.view) tab.setAttribute('aria-current', 'page');
     else tab.removeAttribute('aria-current');
   }
-  if (state.view === 'archive') $('open-archive').setAttribute('aria-current', 'page');
-  else $('open-archive').removeAttribute('aria-current');
-  const meta = views[state.view] || views.docs;
-  $('workspace-title').textContent = meta.title;
-  $('view-title').textContent = meta.title;
+  document.title = `${views[state.view]} · Glamp`;
+  $('workspace-title').textContent = views[state.view];
   $('add').hidden = state.view === 'archive';
-  $('add-label').textContent = meta.addLabel;
-  $('view-icon').firstElementChild.setAttribute('href', `#i-${meta.icon}`);
-
+  $('inbox-view').hidden = state.view !== 'inbox';
+  $('view-page').hidden = state.view === 'inbox';
   const results = $('results');
   results.replaceChildren();
-  results.setAttribute('aria-busy', String(!state.loaded && !state.loadError));
   syncUnreadControls();
-  if (state.loadError) {
-    $('card-count').textContent = '';
-    results.append(empty('Could not load workspace', state.loadError, 'book', button('Try again', refresh)));
-    return;
+  if (state.view === 'inbox') { renderInbox(); return; }
+  results.setAttribute('aria-busy', String(!state.loaded && !state.loadError));
+  if (state.loadError) results.append(empty('Could not load workspace', state.loadError, 'book', button('Try again', refresh)));
+  else if (!state.loaded) results.append(node('p', 'quiet', 'Loading…'));
+  else if (state.view === 'activity') results.append(activityView(filterActivity(state.activity)));
+  else {
+    const cards = applyFilters(state.cards);
+    if (state.view === 'calendar') results.append(calendarView(cards));
+    else if (!cards.length) results.append(empty(hasActiveFilters() ? 'No matching archived cards' : 'Archive is empty', 'Archived cards can be restored here.', 'archive'));
+    else {
+      const list = node('ul', 'archive-list');
+      for (const card of cards) {
+        const li = node('li');
+        li.append(cardLink(card));
+        list.append(li);
+      }
+      results.append(list);
+    }
   }
-  if (!state.loaded) {
-    $('card-count').textContent = '';
-    results.append(node('p', 'quiet', state.view === 'activity' ? 'Loading activity…' : 'Loading notes…'));
-    return;
-  }
-  if (state.view === 'activity') {
-    const events = filterActivity(state.activity);
-    $('card-count').textContent = String(events.length);
-    results.append(activityView(events));
-    return;
-  }
-  const cards = applyFilters(state.cards);
-  $('card-count').textContent = String(
-    state.view === 'calendar' ? cards.filter((c) => c.startingDate || c.endingDate).length : cards.length,
-  );
-  if (state.view === 'board') results.append(boardView(cards));
-  else if (state.view === 'calendar') results.append(calendarView(cards));
-  else if (state.view === 'todos') results.append(todoView(cards, applyFilters(state.cards, { ignoreTime: true })));
-  else if (!cards.length) results.append(blankState());
-  else results.append(docsView(cards));
 }
 
 const tableSepRe = /^\s*\|?(?:\s*:?-{3,}:?\s*\|)+\s*:?-{3,}:?\s*\|?\s*$/;
 const hrRe = /^\s*(?:---+|\*\*\*+|___+)\s*$/;
 const fenceRe = /^\s*(```|~~~)/;
 
-function parseBodyPreview(card) {
-  const raw = card.body || '';
-  const lines = raw.replace(/\r\n?/g, '\n').split('\n');
-  const blocks = [];
-  let rawBudget = 0;
-  let inFence = false;
-  let fenceMarker = '';
-  let inTable = false;
-  let codeBuf = [];
-  let paraBuf = [];
-  const titleNorm = (card.title || '').trim().toLowerCase();
-
-  const flushPara = () => {
-    if (!paraBuf.length) return;
-    if (rawBudget < 900) {
-      const text = paraBuf.join(' ').replace(/\s+/g, ' ').trim();
-      if (text) {
-        blocks.push({ kind: 'para', text });
-        rawBudget += text.length;
-      }
-    }
-    paraBuf = [];
-  };
-  const flushCode = () => {
-    if (!codeBuf.length) return;
-    if (rawBudget < 900) {
-      const text = codeBuf.join(' ').replace(/\s+/g, ' ').trim();
-      if (text) {
-        blocks.push({ kind: 'code', text });
-        rawBudget += text.length;
-      }
-    }
-    codeBuf = [];
-  };
-
-  for (let i = 0; i < lines.length; i++) {
-    const line = lines[i];
-    const trimmed = line.trim();
-
-    if (inFence) {
-      if (trimmed.startsWith(fenceMarker)) {
-        inFence = false;
-        fenceMarker = '';
-        flushCode();
-      } else if (trimmed && rawBudget < 900 && codeBuf.length < 4) {
-        codeBuf.push(trimmed);
-      }
-      continue;
-    }
-
-    const fMatch = fenceRe.exec(line);
-    if (fMatch) {
-      inTable = false;
-      flushPara();
-      inFence = true;
-      fenceMarker = fMatch[1];
-      continue;
-    }
-
-    if (!trimmed) {
-      inTable = false;
-      flushPara();
-      continue;
-    }
-
-    if (inTable) {
-      if (line.includes('|')) {
-        if (!tableSepRe.test(line) && rawBudget < 900) {
-          const cells = splitTableRow(line).filter(Boolean);
-          if (cells.length) {
-            const text = cells.length === 2 ? `${cells[0]} — ${cells[1]}` : cells.join(', ');
-            blocks.push({ kind: 'item', text });
-            rawBudget += text.length;
-          }
-        }
-        continue;
-      }
-      inTable = false;
-    }
-
-    if (hrRe.test(line) || tableSepRe.test(line)) {
-      flushPara();
-      continue;
-    }
-
-    if (line.includes('|') && i + 1 < lines.length && tableSepRe.test(lines[i + 1])) {
-      flushPara();
-      inTable = true;
-      if (rawBudget < 900) {
-        const cells = splitTableRow(line).filter(Boolean);
-        if (cells.length) {
-          const text = cells.length === 2 ? `${cells[0]} — ${cells[1]}` : cells.join(', ');
-          blocks.push({ kind: 'item', text });
-          rawBudget += text.length;
-        }
-      }
-      i++;
-      continue;
-    }
-
-    if (rawBudget >= 900) break;
-
-    const unquoted = trimmed.replace(/^(?:>\s*)+/, '').trim();
-    if (!unquoted) {
-      flushPara();
-      continue;
-    }
-
-    const hMatch = /^#{1,6}\s+(.+?)\s*#*$/.exec(unquoted);
-    if (hMatch) {
-      flushPara();
-      const text = hMatch[1].trim();
-      if (text && !(blocks.length === 0 && titleNorm && text.toLowerCase() === titleNorm)) {
-        blocks.push({ kind: 'heading', text });
-        rawBudget += text.length;
-      }
-      continue;
-    }
-
-    const listMatch = /^(?:[-*+]|\d+[.)])\s+(?:\[[ xX]\]\s+)?(.+)$/.exec(unquoted);
-    if (listMatch) {
-      flushPara();
-      const text = listMatch[1].trim();
-      if (text) {
-        blocks.push({ kind: 'item', text });
-        rawBudget += text.length;
-      }
-      continue;
-    }
-
-    paraBuf.push(unquoted);
-  }
-  flushPara();
-  flushCode();
-
-  return { blocks };
-}
-
-function trimPreviewNodes(el, maxChars = 240) {
-  let remaining = maxChars;
-  const walk = (parent) => {
-    for (let child = parent.firstChild; child; ) {
-      const next = child.nextSibling;
-      if (remaining <= 0) {
-        child.remove();
-        child = next;
-        continue;
-      }
-      if (child.nodeType === Node.TEXT_NODE) {
-        const text = child.nodeValue || '';
-        if (text.length > remaining) {
-          const cut = text.slice(0, remaining).replace(/\s+\S*$/, '') || text.slice(0, remaining);
-          child.nodeValue = `${cut.trimEnd()}…`;
-          remaining = 0;
-        } else {
-          remaining -= text.length;
-        }
-      } else if (child.nodeType === Node.ELEMENT_NODE) {
-        walk(child);
-        if (!child.textContent) child.remove();
-      }
-      child = next;
-    }
-  };
-  walk(el);
-  while (el.lastElementChild?.classList.contains('preview-sep') && el.lastChild === el.lastElementChild) {
-    el.lastElementChild.remove();
-  }
-}
-
-function renderBodyPreview(preview, target, fallback, { maxChars = 240 } = {}) {
-  let hasContent = false;
-  const appendSep = () => {
-    if (hasContent) target.append(node('span', 'preview-sep', ' · '));
-  };
-
-  for (const block of preview.blocks) {
-    const frag = document.createDocumentFragment();
-    if (block.kind === 'heading') {
-      const h = node('strong', 'preview-heading');
-      appendInline(block.text, h, { links: false });
-      frag.append(h);
-    } else if (block.kind === 'code') {
-      frag.append(node('code', '', block.text));
-    } else {
-      appendInline(block.text, frag, { links: false });
-    }
-    if (!frag.textContent.trim()) continue;
-    appendSep();
-    target.append(frag);
-    hasContent = true;
-  }
-
-  if (hasContent) trimPreviewNodes(target, maxChars);
-  if (!target.textContent.trim() && fallback) target.textContent = fallback;
-}
-
-function toggleTaskCheckbox(card, check) {
-  check.addEventListener('change', async () => {
-    check.disabled = true;
-    const next = check.checked ? 'done' : 'open';
-    try {
-      const { card: saved } = await request(cardAPI(card.id), json('PATCH', { status: next }));
-      markCardRead(saved);
-      await refresh();
-      $('results')
-        .querySelector(`[data-todo="${CSS.escape(card.id)}"]`)
-        ?.focus();
-    } catch (error) {
-      if (error !== stale && state.owner) {
-        check.checked = !check.checked;
-        check.disabled = false;
-        notify(message(error));
-      }
-    }
-  });
-}
-
 function unreadDot() {
   const dot = node('span', 'unread-dot');
   dot.title = 'Unread updates';
   dot.setAttribute('aria-label', 'Unread');
   return dot;
-}
-
-function docsView(cards) {
-  const feed = node('div', 'card-feed');
-  for (const card of cards) {
-    const unread = isCardUnread(card);
-    const item = node('article', `card-item${card.isTask && card.status === 'done' ? ' done-task' : ''}${unread ? ' is-unread' : ''}`);
-    const top = node('div', 'card-top');
-    const left = node('div', 'card-top-left');
-
-    const pills = node('span', 'card-pills');
-    if (card.project && state.project === 'all') {
-      pills.append(node('span', 'pill project-tag', card.project));
-    }
-    if (card.assignee) {
-      pills.append(node('span', 'pill assignee-tag', `@${card.assignee}`));
-    }
-    const tp = timePill(card);
-    if (tp) pills.append(tp);
-    pills.append(badge(card.status));
-
-    if (unread) left.append(unreadDot());
-    left.append(cardLink(card), pills);
-
-    const arrow = icon('next');
-    arrow.classList.add('chev');
-    top.append(left, arrow);
-    item.append(top);
-
-    const preview = parseBodyPreview(card);
-    const snipEl = node('p', 'card-snippet');
-    renderBodyPreview(preview, snipEl, card.isTask ? 'To-do item' : 'Note');
-    item.append(snipEl);
-
-    const footer = node('div', 'card-footer');
-    if (card.isTask) {
-      const check = node('input');
-      check.type = 'checkbox';
-      check.checked = card.status === 'done';
-      check.dataset.todo = card.id;
-      check.setAttribute('aria-label', `Mark ${card.title} ${check.checked ? 'open' : 'done'}`);
-      toggleTaskCheckbox(card, check);
-      footer.append(check);
-    }
-    const members = card.contributors || (card.author ? [card.author] : []);
-    if (members.length) {
-      footer.append(
-        avatarStack(members),
-        node('span', '', members.length > 1 ? 'With' : 'By'),
-        node('span', 'card-footer-strong', members.join(', ')),
-      );
-      if (card.commentCount > 0) {
-        footer.append(
-          node('span', 'card-footer-dot', '·'),
-          node('span', '', `${card.commentCount} ${card.commentCount === 1 ? 'comment' : 'comments'}`),
-        );
-      }
-    } else {
-      const kindText = card.isTask ? 'Task' : 'Note';
-      const dateLabel = scheduleText(card) || `Created ${displayDate(new Date(card.createdAt))}`;
-      footer.append(
-        node('span', '', kindText),
-        node('span', 'card-footer-dot', '·'),
-        node('span', 'card-footer-strong', dateLabel),
-      );
-    }
-    item.append(footer);
-
-    feed.append(item);
-  }
-  return feed;
-}
-
-function boardView(cards) {
-  const lanes = node('div', 'board');
-  for (const [status, label] of Object.entries(statuses)) {
-    const group = cards.filter((c) => c.status === status),
-      lane = node('section', `lane ${status}`);
-    lane.setAttribute('aria-label', label);
-    const head = node('div', 'lane-head');
-    const heading = node('h3', 'sr-only', label);
-    head.append(heading, badge(status), node('span', 'count', String(group.length)));
-    lane.append(head);
-    if (!group.length) lane.append(node('p', 'lane-empty', 'No cards here yet.'));
-    for (const card of group) {
-      const unread = isCardUnread(card);
-      const item = node('article', `lane-card${unread ? ' is-unread' : ''}`);
-      const top = node('div', 'lane-card-top');
-      top.append(node('span', `pill ${card.isTask ? 'kind-task' : 'kind-note'}`, card.isTask ? 'Task' : 'Note'));
-      if (card.assignee) top.append(node('span', 'pill assignee-tag', `@${card.assignee}`));
-      const tp = timePill(card);
-      if (tp) top.append(tp);
-      else if (!card.assignee) top.append(node('span', 'card-date', displayDate(new Date(card.createdAt))));
-
-      const titleRow = node('div', 'lane-card-title-row');
-      if (unread) titleRow.append(unreadDot());
-      titleRow.append(cardLink(card));
-
-      const preview = parseBodyPreview(card);
-      const snipEl = node('p', 'snippet');
-      renderBodyPreview(preview, snipEl, 'No notes yet.', { maxChars: 160 });
-      item.append(top, titleRow, snipEl);
-      lane.append(item);
-    }
-    lanes.append(lane);
-  }
-  return lanes;
 }
 
 function activityView(events) {
@@ -1265,7 +959,7 @@ function activityView(events) {
         )
       : empty(
           'No activity yet',
-          'New notes, edits, comments, and images from you and your agents will appear here.',
+          'New actions from you and your agents will appear here.',
           'activity',
           button('Add Notes', () => showEditor(null), 'btn primary', 'plus'),
         );
@@ -1288,6 +982,9 @@ function activityView(events) {
   const verbs = {
     'card.created': 'created',
     'card.updated': 'updated',
+    'card.read': 'read',
+    'card.done': 'marked done:',
+    'card.reopened': 'reopened',
     'comment.created': 'commented on',
     'image.added': 'attached an image to',
   };
@@ -1303,16 +1000,12 @@ function activityView(events) {
       const main = node('div', 'activity-main');
       const line = node('div', 'activity-line');
       line.append(
-        node('strong', 'activity-actor', ev.actor || 'Owner'),
+        node('strong', 'activity-actor', ev.actorRole === 'owner' ? 'You' : ev.actor || 'Unknown actor'),
         ' ',
         node('span', 'activity-verb', verbs[ev.type] || 'updated'),
         ' ',
         cardLink({ id: ev.cardId, title: ev.cardTitle }, 'activity-card-link', ev.cardTitle),
       );
-      const pills = node('span', 'activity-pills');
-      if (ev.project && state.project === 'all') pills.append(node('span', 'pill project-tag', ev.project));
-      pills.append(badge(ev.cardStatus));
-      line.append(' ', pills);
       main.append(line);
       if (ev.detail) {
         const snip = node('p', 'activity-detail');
@@ -1323,7 +1016,7 @@ function activityView(events) {
       const meta = node('div', 'activity-time');
       if (isNew) meta.append(unreadDot());
       meta.append(node('span', '', Number.isFinite(stamp.valueOf()) ? timeOnlyFormat.format(stamp) : ''));
-      row.append(avatarBadge(ev.actor || 'Owner', true), main, meta);
+      row.append(meta, main);
       ul.append(row);
     }
     sec.append(ul);
@@ -1332,277 +1025,134 @@ function activityView(events) {
   return wrap;
 }
 
-function weekDaysStartingMonday(now = new Date()) {
-  const dow = (now.getDay() + 6) % 7;
-  const monday = new Date(now.getFullYear(), now.getMonth(), now.getDate() - dow);
-  const labels = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
-  return labels.map((dowLabel, idx) => {
-    const date = new Date(monday.getFullYear(), monday.getMonth(), monday.getDate() + idx);
-    return { dowLabel, date, key: dayKey(date), num: date.getDate() };
-  });
-}
-
-function todoView(cards, weekCards = cards) {
-  const shell = node('div', 'todo-shell');
-  const now = new Date();
-  const today = dayKey(now);
-  const week = weekDaysStartingMonday(now);
-  const activeDay = state.todoDay || (state.filters.time === 'today' ? today : '');
-
-  const showAllTodos = () => {
-    state.todoDay = '';
-    state.filters.time = 'all';
-    persistCurrentViewFilters();
-    syncFilterInputs();
-    render();
-  };
-
-  const stripWrap = node('section', 'week-strip-wrap');
-  stripWrap.setAttribute('aria-label', 'This week');
-  const stripHead = node('div', 'week-strip-head');
-  stripHead.append(node('span', 'week-month', monthFormat.format(now)));
-  if (state.todoDay || state.filters.time !== 'all') {
-    stripHead.append(button('Show all to-dos', showAllTodos, 'chip-reset'));
-  }
-  stripWrap.append(stripHead);
-
-  const strip = node('div', 'week-strip');
-  for (const d of week) {
-    const dayCards = entriesOn(weekCards, d.key).map((e) => e.card);
-    const doneCount = dayCards.filter((c) => c.status === 'done').length;
-    const openCount = dayCards.length - doneCount;
-    let tone = '';
-    if (dayCards.length) tone = openCount === 0 ? ' all-done' : ' has-open';
-    const isSelected = activeDay === d.key;
-    const cls = `week-day${tone}${d.key === today ? ' is-today' : ''}${isSelected ? ' is-selected' : ''}`;
-    const btn = node('button', cls);
-    btn.type = 'button';
-    btn.setAttribute('aria-pressed', String(isSelected));
-    btn.setAttribute('aria-label', `${displayDate(d.date)}, ${openCount} open, ${doneCount} done`);
-    btn.addEventListener('click', () => {
-      if (d.key === today) {
-        state.todoDay = '';
-        state.filters.time = state.filters.time === 'today' ? 'all' : 'today';
-        persistCurrentViewFilters();
-        syncFilterInputs();
-      } else {
-        state.todoDay = state.todoDay === d.key ? '' : d.key;
-      }
-      render();
-    });
-    btn.append(node('span', 'week-day-dow', d.dowLabel), node('span', 'week-day-cap', String(d.num)));
-    const stats = node('div', 'week-day-stats');
-    if (dayCards.length) {
-      stats.append(
-        node('span', openCount ? 'stat-open' : '', `× ${openCount}`),
-        node('span', doneCount ? 'stat-done' : '', `✓ ${doneCount}`),
-      );
-    } else {
-      stats.append(node('span', '', '—'));
-    }
-    btn.append(stats);
-    strip.append(btn);
-  }
-  stripWrap.append(strip);
-  shell.append(stripWrap);
-
-  const visible = cards;
-  const sheetCard = node('section', 'todo-card-sheet');
-  const head = node('div', 'todo-sheet-head');
-  const titleWrap = node('div', 'todo-sheet-title');
-  const timeHeadings = {
-    today: 'To-Do Today',
-    upcoming: 'Upcoming To-dos',
-    past: 'Past To-dos',
-    unscheduled: 'Unscheduled To-dos',
-    all: 'All To-dos',
-  };
-  const headingText = state.todoDay
-    ? state.todoDay === today
-      ? 'To-Do Today'
-      : displayDate(localDate(state.todoDay))
-    : timeHeadings[state.filters.time] || 'All To-dos';
-  const doneTotal = visible.filter((c) => c.status === 'done').length;
-  titleWrap.append(
-    node('h3', '', headingText),
-    node('span', 'todo-progress', `${doneTotal} / ${visible.length}`),
-  );
-  head.append(titleWrap, button('New to-do', () => showEditor(null), 'btn outline', 'plus'));
-  sheetCard.append(head);
-
-  if (!visible.length) {
-    const emptyBox = state.todoDay || state.filters.time === 'today'
-      ? empty(
-          activeDay === today ? 'Nothing due today' : 'Nothing scheduled for this day',
-          'Pick another day on the strip, show all to-dos, or add a new one.',
-          'task',
-          button('Show all to-dos', showAllTodos),
-        )
-      : blankState();
-    shell.append(emptyBox);
-    return shell;
-  }
-
-  const list = node('div', 'todo-list');
-  for (const card of visible) {
-    const unread = isCardUnread(card);
-    const row = node('article', `todo-row${card.status === 'done' ? ' done-task' : ''}${unread ? ' is-unread' : ''}`);
-    const check = node('input');
-    check.type = 'checkbox';
-    check.checked = card.status === 'done';
-    check.dataset.todo = card.id;
-    check.setAttribute('aria-label', `Mark ${card.title} ${check.checked ? 'open' : 'done'}`);
-    toggleTaskCheckbox(card, check);
-
-    const body = node('div', 'todo-row-body');
-    const subCls =
-      card.status === 'done' ? 'todo-sub is-done' : card.status === 'review' ? 'todo-sub is-review' : 'todo-sub';
-    const subEl = node('p', subCls);
-    if (card.status === 'done') {
-      subEl.textContent = '✓ Completed';
-    } else if (card.status === 'review') {
-      subEl.textContent = 'Ready for review';
-    } else {
-      const sched = scheduleText(card);
-      if (sched) subEl.textContent = sched;
-      else renderBodyPreview(parseBodyPreview(card), subEl, 'To-do item', { maxChars: 140 });
-    }
-    const titleRow = node('div', 'todo-title-row');
-    if (unread) titleRow.append(unreadDot());
-    titleRow.append(cardLink(card));
-    body.append(titleRow, subEl);
-
-    const badges = node('div', 'todo-row-badges');
-    if (card.assignee) badges.append(node('span', 'pill assignee-tag', `@${card.assignee}`));
-    const tp = timePill(card);
-    if (tp) badges.append(tp);
-    badges.append(badge(card.status));
-
-    row.append(check, body, badges);
-    list.append(row);
-  }
-  sheetCard.append(list);
-  shell.append(sheetCard);
-  return shell;
-}
-
-// Bound work to the displayed month rather than expanding a potentially years-long range.
-// Matches scheduled dates (startingDate / endingDate) only — never createdAt.
-function entriesOn(cards, day) {
-  const entries = [];
-  for (const card of cards) {
-    const start = card.startingDate || card.endingDate,
-      end = card.endingDate || card.startingDate;
-    if (start && start <= day && day <= end) {
-      entries.push({
-        card,
-        scheduled: true,
-        reason: scheduleText(card) || 'Scheduled',
-      });
-    }
-  }
-  return entries;
-}
+const calFormat = (options) => new Intl.DateTimeFormat(undefined, { ...options, calendar: 'gregory', timeZone: 'UTC' });
+const calMonthFormat = calFormat({ month: 'long', year: 'numeric' });
+const calDayFormat = calFormat({ weekday: 'long', month: 'long', day: 'numeric' });
+const calFullFormat = calFormat({ dateStyle: 'full' });
+const dueCount = (n) => `${n} ${n === 1 ? 'item' : 'items'} due`;
 
 function calendarView(cards) {
-  const frag = document.createDocumentFragment(),
-    cal = node('div', 'calendar'),
-    tools = node('div', 'calendar-tools'),
-    controls = node('div', 'calendar-buttons');
-  const year = state.month.getFullYear(),
-    month = state.month.getMonth(),
-    now = new Date(),
-    today = dayKey(now);
-  const first = new Date(year, month, 1),
-    numDays = new Date(year, month + 1, 0).getDate();
+  const cal = node('div', 'deadline-calendar');
+  const head = node('div', 'cal-head');
+  const monthHeading = node('h2');
+  monthHeading.id = 'cal-month';
+  const controls = node('div', 'cal-actions');
   const move = (offset) => {
-    state.month = new Date(year, month + offset, 1);
-    state.selectedDay = '';
-    render();
-    $('results')
-      .querySelector(`button[aria-label="${offset < 0 ? 'Previous' : 'Next'} month"]`)
-      ?.focus();
+    const first = monthStart(state.selectedDay, offset);
+    if (!first) return;
+    const today = dayKey(new Date());
+    draw(monthStart(today) === first ? today : first);
   };
-  controls.append(
-    iconButton('Previous month', 'prev', () => move(-1)),
-    button('Today', () => {
-      state.month = new Date();
-      state.selectedDay = today;
-      render();
-      focusDay(today);
-    }),
-    iconButton('Next month', 'next', () => move(1)),
-  );
-  tools.append(node('h3', '', monthFormat.format(first)), controls);
-  cal.append(tools);
-  const grid = node('div', 'month-grid');
-  for (const day of ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'])
-    grid.append(node('span', 'weekday', day));
-  const selected =
-    state.selectedDay || (now.getMonth() === month && now.getFullYear() === year ? today : dayKey(first));
-  const slots = Math.ceil((first.getDay() + numDays) / 7) * 7;
-  for (let i = 0; i < slots; i++) {
-    const num = i - first.getDay() + 1;
-    if (num < 1 || num > numDays) {
-      grid.append(node('div', 'day off'));
-      continue;
-    }
-    const date = new Date(year, month, num),
-      day = dayKey(date),
-      entries = entriesOn(cards, day);
-    const cell = node('div', 'day');
-    cell.dataset.date = day;
-    const pick = button(
-      String(num),
-      () => {
-        state.selectedDay = day;
-        render();
-        focusDay(day);
-      },
-      `day-head${day === today ? ' today' : ''}`,
-    );
-    pick.setAttribute(
-      'aria-label',
-      `${displayDate(date)}, ${entries.length} ${entries.length === 1 ? 'card' : 'cards'}`,
-    );
-    pick.setAttribute('aria-pressed', String(day === selected));
-    if (day === today) pick.setAttribute('aria-current', 'date');
-    cell.append(pick);
-    if (entries.length)
-      cell.append(node('span', `day-dot${entries.some((e) => e.scheduled) ? ' scheduled' : ''}`));
-    for (const { card, scheduled, reason } of entries) {
-      const evCls = `day-event${card.status === 'done' ? ' done' : scheduled ? ' scheduled' : ''}`;
-      const link = cardLink(card, evCls);
-      link.title = `${card.title} · ${reason}`;
-      cell.append(link);
-    }
-    grid.append(cell);
+  const previous = iconButton('Previous month', 'prev', () => move(-1));
+  const next = iconButton('Next month', 'next', () => move(1));
+  controls.append(button('Today', () => draw(dayKey(new Date()), true), 'cal-today'), previous, next);
+  head.append(monthHeading, controls);
+
+  const table = node('table', 'cal-month-grid');
+  table.setAttribute('aria-labelledby', monthHeading.id);
+  const hint = node('p', 'sr-only', 'Use the arrow keys to select a date. Deadlines for that date follow the calendar.');
+  hint.id = 'cal-help';
+  table.setAttribute('aria-describedby', hint.id);
+  const thead = node('thead'), headings = node('tr');
+  for (const weekday of ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday']) {
+    const th = node('th', '', weekday.slice(0, 3));
+    th.scope = 'col';
+    th.abbr = weekday;
+    headings.append(th);
   }
-  const agenda = node('section', 'agenda');
-  agenda.setAttribute('aria-label', 'Selected day');
-  agenda.append(node('h4', '', displayDate(localDate(selected))));
-  const ul = node('ul');
-  for (const entry of entriesOn(cards, selected)) {
-    const li = node('li');
-    const meta = node('span', 'card-pills');
-    meta.append(node('span', 'help', entry.reason), badge(entry.card.status));
-    li.append(cardLink(entry.card), meta);
-    ul.append(li);
+  thead.append(headings);
+  const tbody = node('tbody');
+  table.append(thead, tbody);
+
+  const selection = node('section', 'cal-selection');
+  const dayHeading = node('h3');
+  dayHeading.id = 'cal-selected-day';
+  selection.setAttribute('aria-labelledby', dayHeading.id);
+  const agenda = node('div');
+  selection.append(dayHeading, agenda);
+  const summary = node('p', 'sr-only');
+  summary.setAttribute('role', 'status');
+  cal.append(head, hint, table, selection, summary);
+
+  let displayedMonth, model;
+  function draw(day, focusDay = false) {
+    if (!day) return;
+    const month = monthStart(day);
+    state.selectedDay = day;
+    if (displayedMonth !== month) {
+      model = deadlineMonth(cards, day);
+      displayedMonth = month;
+      monthHeading.textContent = calMonthFormat.format(new Date(month));
+      previous.disabled = !monthStart(day, -1);
+      next.disabled = !monthStart(day, 1);
+      summary.textContent = `${monthHeading.textContent}. ${dueCount(model.count)} this month.`;
+    }
+    const today = dayKey(new Date());
+    const rows = document.createDocumentFragment();
+    let row, selectedButton;
+    for (const [i, key] of model.slots.entries()) {
+      if (i % 7 === 0) { row = node('tr'); rows.append(row); }
+      const cell = node('td');
+      row.append(cell);
+      if (!key) continue;
+      const due = model.byDay.get(key);
+      const selected = key === day;
+      const pick = node('button', 'cal-day');
+      pick.type = 'button';
+      pick.dataset.day = key;
+      pick.tabIndex = selected ? 0 : -1;
+      pick.setAttribute('aria-label', `${calFullFormat.format(new Date(key))}, ${dueCount(due.length)}`);
+      pick.setAttribute('aria-pressed', String(selected));
+      if (key === today) pick.setAttribute('aria-current', 'date');
+      pick.append(node('span', 'day-number', Number(key.slice(8))));
+      if (due.length) {
+        const mark = node('span', 'day-mark');
+        mark.setAttribute('aria-hidden', 'true');
+        mark.append(node('span', 'day-subject', due.length === 1 ? due[0].title : dueCount(due.length)));
+        pick.append(mark);
+      }
+      cell.append(pick);
+      if (selected) selectedButton = pick;
+    }
+    tbody.replaceChildren(rows);
+    dayHeading.textContent = calDayFormat.format(new Date(day));
+    const due = model.byDay.get(day);
+    if (due.length) {
+      const list = node('ul', 'due-list');
+      for (const card of due) {
+        const li = node('li');
+        const link = cardLink(card, 'deadline-link', '');
+        link.append(node('span', 'deadline-title', card.title));
+        if (card.status === 'done') link.append(node('span', 'deadline-status', 'Done'));
+        li.append(link);
+        list.append(li);
+      }
+      agenda.replaceChildren(list);
+    } else agenda.replaceChildren(node('p', 'cal-empty', 'Nothing due.'));
+    if (focusDay) selectedButton.focus();
   }
-  agenda.append(ul.childElementCount ? ul : node('p', 'help', 'No scheduled cards on this day.'));
-  const legend = node('div', 'legend');
-  legend.append(node('span', '', 'Scheduled'), node('span', '', 'Done'));
-  cal.append(grid, agenda);
-  frag.append(cal, legend);
-  return frag;
-}
-function focusDay(day) {
-  $('results').querySelector(`[data-date="${day}"] button`)?.focus();
+  tbody.addEventListener('click', (e) => {
+    const pick = e.target.closest('button[data-day]');
+    if (pick) draw(pick.dataset.day, true);
+  });
+  tbody.addEventListener('keydown', (e) => {
+    const pick = e.target.closest('button[data-day]');
+    if (!pick || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
+    const offsets = { ArrowLeft: -1, ArrowRight: 1, ArrowUp: -7, ArrowDown: 7 };
+    if (!Object.hasOwn(offsets, e.key)) return;
+    e.preventDefault();
+    draw(shiftDay(pick.dataset.day, offsets[e.key]), true);
+  });
+  draw(state.selectedDay || dayKey(new Date()));
+  return cal;
 }
 
 // Real anchors keep copying, opening a new tab and browser history working normally.
-function replaceCardURL(id, push = false) {
+function replaceCardURL(id, push = false, edit = false) {
   const url = new URL(location.href);
+  if (state.view !== 'inbox') url.searchParams.set('view', state.view);
+  else url.searchParams.delete('view');
+  if (id && edit) url.searchParams.set('edit', '1'); else url.searchParams.delete('edit');
   if (id) url.searchParams.set('card', id);
   else url.searchParams.delete('card');
   if (url.href !== location.href) history[push ? 'pushState' : 'replaceState'](null, '', url);
@@ -1647,20 +1197,66 @@ function closeDoc(updateURL = true) {
     syncFilterChips();
     render();
   }
-  if (updateURL) replaceCardURL(null);
-  if (state.owner && document.activeElement === document.body) $('add').focus();
+  if (updateURL) replaceCardURL(state.view === 'inbox' && mail.opened ? mail.id : null);
+  if (state.owner && document.activeElement === document.body) ($('letter-title') || $('workspace-title')).focus({ preventScroll: true });
 }
 function closeSheet(updateURL = true) {
   if (dialog.open) closeDialog();
   if (!$('doc-view').hidden) closeDoc(updateURL);
 }
-function syncLocation() {
+async function syncLocation(explicit = false) {
   if (!state.owner) return;
-  const id = new URL(location.href).searchParams.get('card');
-  if (id) openCard(id);
-  else if (!$('doc-view').hidden) closeDoc(false);
+  const { href, searchParams } = new URL(location.href), id = searchParams.get('card');
+  const requested = searchParams.get('view');
+  const view = Object.hasOwn(views, requested) ? requested : 'inbox';
+  clearReading();
+  if (!$('doc-view').hidden) closeDoc(false);
+  if (dialog.open) closeDialog();
+  if (view !== state.view && view === 'activity') state.activityWatermark = readState.activitySeenAt || '';
+  state.view = view;
+  loadFiltersForView(view);
+  const epoch = state.epoch;
+  await refresh();
+  if (!id || !state.owner || state.epoch !== epoch || location.href !== href) return;
+  if (searchParams.get('edit') === '1' || view === 'archive') { openCard(id); return; }
+  const card = state.cards.find(c => c.id === id && !c.archived);
+  if (card && view === 'inbox') {
+    if (!scopedMail().includes(card)) {
+      state.project = 'all'; resetFilters(); syncProjectOptions();
+    }
+    selectLetter(card, { explicit, url: false });
+  } else openCard(id);
 }
-window.addEventListener('popstate', syncLocation);
+window.addEventListener('popstate', () => syncLocation());
+async function followCard(id) {
+  if (!state.owner) return;
+  if (dialog.open) closeDialog();
+  if (!$('doc-view').hidden) closeDoc(false);
+  const known = state.cards.find(c => c.id === id);
+  if (state.view === 'archive' || known?.archived) {
+    replaceCardURL(id, true, true); openCard(id); return;
+  }
+  // Indexes, internal Markdown links and stale search results can point outside the current filter.
+  const needsFetch = !known || Boolean($('search').value.trim());
+  const leavingView = state.view !== 'inbox';
+  state.view = 'inbox';
+  if (leavingView || !known || !scopedMail().includes(known)) {
+    clearReading();
+    state.project = 'all';
+    $('search').value = '';
+    resetFilters(); state.filters.unread = false; persistCurrentViewFilters();
+    syncProjectOptions();
+  }
+  replaceCardURL(id, true);
+  if (needsFetch) {
+    const href = location.href;
+    await refresh();
+    if (!state.owner || location.href !== href) return;
+  }
+  const card = state.cards.find(c => c.id === id && !c.archived);
+  if (card) selectLetter(card, { url: false });
+  else openCard(id);
+}
 $('close').addEventListener('click', () => closeDialog());
 dialog.addEventListener('cancel', (e) => {
   e.preventDefault();
@@ -1671,9 +1267,7 @@ document.addEventListener('click', (e) => {
   if (!a || e.defaultPrevented || e.button !== 0 || e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return;
   e.preventDefault();
   if (!state.owner) return;
-  if (dialog.open) closeDialog();
-  replaceCardURL(a.dataset.card, true);
-  openCard(a.dataset.card);
+  followCard(a.dataset.card);
 });
 function sheet(title) {
   const heading = node('h2', '', title);
@@ -1689,12 +1283,13 @@ function sheet(title) {
 function docSheet(title, { customHeader = false } = {}) {
   teardownDocEditor(true);
   if (dialog.open) closeDialog();
-  $('doc-back-label').textContent = `Back to ${views[state.view]?.title || 'Notes'}`;
+  $('doc-back-label').textContent = `Back to ${views[state.view] || 'Inbox'}`;
   $('doc-message').textContent = '';
   setDocSaveState('');
+  $('account').open = false;
   $('workspace').hidden = true;
   $('doc-view').hidden = false;
-  window.scrollTo({ top: 0, behavior: 'instant' });
+  $('main').scrollTop = 0;
   if (customHeader) {
     $('doc-detail').replaceChildren();
     return null;
@@ -1876,7 +1471,7 @@ function renderBody(text) {
   let i = 0;
   const isSpecial = (line, idx) =>
     fenceRe.test(line) ||
-    /^#{1,6}\s+/.test(line) ||
+    /^#{1,6}\s+\S/.test(line) ||
     /^>\s?/.test(line) ||
     hrRe.test(line) ||
     /^\s*[-*+]\s+/.test(line) ||
@@ -2088,8 +1683,7 @@ function buildRichEditorWidget({
 
   const openEditorHref = (href, cardId) => {
     if (cardId) {
-      replaceCardURL(cardId, true);
-      openCard(cardId);
+      followCard(cardId);
       return;
     }
     const ext = safeExternalURL(href);
@@ -2361,7 +1955,6 @@ function syncCardInState(saved) {
 function showCard(initialCard) {
   const version = ++sheetVersion;
   let card = { ...initialCard };
-  markCardRead(card);
   syncCardInState(card);
 
   docSheet(card.title, { customHeader: true });
@@ -2414,7 +2007,7 @@ function showCard(initialCard) {
 
   const images = topImageSection(card, version);
   const backlinks = backlinksSection(card, version);
-  const comments = commentSection(card, version);
+  const comments = card.commentCount ? commentSection(card, version) : null;
 
   // Properties panel fields
   const propStatus = editorInput('select', 'prop-status');
@@ -2460,7 +2053,7 @@ function showCard(initialCard) {
   const row2 = node('div', 'two-col');
   row2.append(field('Project', propProject), field('Assigned to', propAssignee));
   const row3 = node('div', 'two-col');
-  row3.append(field('Start date', propStart), field('End date', propEnd));
+  row3.append(field('Start date (optional)', propStart), field('Due date (optional)', propEnd));
   const propActions = node('div', 'doc-props-actions');
   const savePropsBtn = node('button', 'btn sm primary', 'Save details');
   savePropsBtn.type = 'submit';
@@ -2488,9 +2081,9 @@ function showCard(initialCard) {
     card = saved;
     markCardRead(saved);
     syncCardInState(saved);
+    if (Object.hasOwn(patch, 'title')) lastSavedTitle = saved.title;
+    if (Object.hasOwn(patch, 'body')) lastSavedBody = saved.body || '';
     if (version === sheetVersion) {
-      if (Object.hasOwn(patch, 'title')) lastSavedTitle = saved.title;
-      if (Object.hasOwn(patch, 'body')) lastSavedBody = saved.body || '';
       propStatus.value = saved.status;
       propTask.checked = Boolean(saved.isTask);
       propStart.value = saved.startingDate || '';
@@ -2597,20 +2190,23 @@ function showCard(initialCard) {
     }
   };
 
-  activeFlushSave = () => {
-    if (!isDirty()) return Promise.resolve();
-    const draft = getDraft();
+  activeFlushSave = async () => {
+    // Snapshot before destroying the editor. Never race a second PATCH against its autosave.
+    const draft = getDraft(), epoch = state.epoch;
+    const pending = inFlightSave;
+    if (pending) await pending;
+    if (state.epoch !== epoch || !state.owner) return;
     const edit = {};
     if (draft.title && draft.title !== lastSavedTitle) edit.title = draft.title;
     if (draft.body !== lastSavedBody && [...draft.body].length <= 20000) edit.body = draft.body;
-    if (!Object.keys(edit).length) return Promise.resolve();
-    return request(cardAPI(card.id), json('PATCH', edit))
-      .then(({ card: saved }) => {
+    try {
+      if (Object.keys(edit).length) {
+        const { card: saved } = await request(cardAPI(card.id), json('PATCH', edit));
         markCardRead(saved);
         syncCardInState(saved);
-        refresh();
-      })
-      .catch(() => { /* ignore background flush error */ });
+      }
+      if ((pending || Object.keys(edit).length) && $('doc-view').hidden) render();
+    } catch (error) { if (error !== stale) notify(`Could not save card: ${message(error)}`); }
   };
 
   titleInput.addEventListener('input', scheduleAutosave);
@@ -2755,7 +2351,7 @@ function showCard(initialCard) {
     images.section,
     rich.wrap,
     backlinks,
-    comments,
+    ...(comments ? [comments] : []),
   );
   setDocSaveState('');
 }
@@ -2765,18 +2361,8 @@ function commentSection(card, version) {
     count = node('span', 'count', card.commentCount ? String(card.commentCount) : ''),
     list = node('div', 'comment-list');
   head.append(node('h3', '', 'Comments'), count);
-  const form = node('form', 'comment-form'),
-    input = node('textarea');
-  input.maxLength = 10000;
-  input.rows = 2;
-  input.placeholder = 'Leave a comment or reply to your agents…';
-  input.setAttribute('aria-label', 'Add a comment');
-  const submit = node('button', 'btn primary', 'Post comment');
-  submit.type = 'submit';
-  const formActions = node('div', 'comment-form-actions');
-  formActions.append(submit);
-  form.append(input, formActions);
-  section.append(head, list, form);
+  // Existing conversations remain readable; the composer is intentionally not mounted.
+  section.append(head, list);
 
   let revision = 0;
   const fetchComments = async () => {
@@ -2809,25 +2395,6 @@ function commentSection(card, version) {
         list.replaceChildren(node('p', 'error-text', message(error)), button('Retry comments', fetchComments));
     }
   };
-  form.addEventListener('submit', async (e) => {
-    e.preventDefault();
-    const text = input.value.trim();
-    if (!text || submit.disabled) return;
-    submit.disabled = true;
-    try {
-      const { comment } = await request(`${cardAPI(card.id)}/comments`, json('POST', { body: text }));
-      markCardRead({ id: card.id, updatedAt: comment?.createdAt || new Date().toISOString() });
-      if (version === sheetVersion) {
-        input.value = '';
-        await fetchComments();
-      }
-      refresh();
-    } catch (error) {
-      if (error !== stale && version === sheetVersion) sheetMessage(message(error));
-    } finally {
-      if (version === sheetVersion) submit.disabled = false;
-    }
-  });
   fetchComments();
   return section;
 }
@@ -3329,10 +2896,9 @@ function showEditor(card) {
   const type = node('label', 'check-label'),
     isTask = editorInput('input', 'isTask');
   isTask.type = 'checkbox';
-  isTask.checked = state.view === 'todos';
+  isTask.checked = false;
   type.append(isTask, 'This is a to-do');
-  const defaultStart = state.view === 'todos' ? (state.todoDay || dayKey(new Date())) : '';
-  const starting = editorInput('input', 'startingDate', defaultStart);
+  const starting = editorInput('input', 'startingDate', '');
   starting.type = 'date';
   const ending = editorInput('input', 'endingDate', '');
   ending.type = 'date';
@@ -3363,7 +2929,7 @@ function showEditor(card) {
   const options = node('div', 'two-col');
   options.append(field('Status', status), type);
   const dates = node('div', 'two-col');
-  dates.append(field('Start date (optional)', starting), field('End date (optional)', ending));
+  dates.append(field('Start date (optional)', starting), field('Due date (optional)', ending));
   const routing = node('div', 'two-col');
   routing.append(field('Project (optional)', project), field('Assigned to (optional)', assignee));
   propsInner.append(options, routing, dates, field('Author (optional)', author), ...buildDatalists());
@@ -3409,7 +2975,7 @@ function showEditor(card) {
       const { card: saved } = await request('/api/cards', json('POST', values));
       markCardRead(saved);
       if (version === sheetVersion) {
-        replaceCardURL(saved.id, true);
+        replaceCardURL(saved.id, true, true);
         showCard(saved);
         sheetMessage('Card created.');
       }

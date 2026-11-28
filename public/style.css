@@ -2639,119 +2639,18 @@ dialog::backdrop {
   font-weight: 650;
 }
 
-/* Activity Feed (Basecamp-style timeline) */
-.activity-feed {
-  display: flex;
-  flex-direction: column;
-  gap: 22px;
-}
-
-.activity-day-head {
-  font-size: 12.5px;
-  font-weight: 650;
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
-  color: var(--muted);
-  margin: 0 0 10px 4px;
-}
-
-.activity-list {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
-.activity-row {
-  display: grid;
-  grid-template-columns: auto minmax(0, 1fr) auto;
-  align-items: start;
-  gap: 12px;
-  padding: 13px 16px;
-  background: var(--card-bg);
-  border-radius: 13px;
-  transition: background-color 0.14s ease;
-}
-
-.activity-row:hover {
-  background: var(--card-hover);
-}
-
-.activity-row.is-new {
-  background: #f2fbfa;
-  box-shadow: inset 3px 0 0 #0d9488;
-}
-
-.activity-main {
-  min-width: 0;
-}
-
-.activity-line {
-  font-size: 14px;
-  line-height: 1.45;
-  color: var(--ink-secondary);
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 5px;
-}
-
-.activity-actor {
-  color: var(--ink);
-  font-weight: 600;
-}
-
-.activity-verb {
-  color: var(--muted);
-}
-
-.activity-card-link {
-  color: var(--ink);
-  font-weight: 600;
-  text-decoration: none;
-  overflow-wrap: anywhere;
-}
-
-.activity-card-link:hover {
-  text-decoration: underline;
-}
-
-.activity-pills {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  flex-wrap: wrap;
-}
-
-.activity-detail {
-  margin-top: 5px;
-  font-size: 13.5px;
-  line-height: 1.45;
-  color: var(--muted);
-  display: -webkit-box;
-  -webkit-line-clamp: 2;
-  -webkit-box-orient: vertical;
-  overflow: hidden;
-}
-
-.activity-detail code {
-  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-  font-size: 0.87em;
-  background: var(--surface);
-  border: 1px solid var(--line);
-  border-radius: 4px;
-  padding: 0.5px 4px;
-}
-
-.activity-time {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  font-size: 12px;
-  color: var(--muted);
-  font-variant-numeric: tabular-nums;
-  white-space: nowrap;
-  padding-top: 2px;
-}
+/* Activity is a text log: timestamps and actors, without avatar tiles. */
+.activity-feed { display:grid; gap:22px; max-width:860px; }
+.activity-day-head { font:600 13px/1.4 var(--sans); color:var(--ink-secondary); margin:0; border-bottom:1px solid var(--line); padding-bottom:6px; }
+.activity-list { display:grid; }
+.activity-row { display:grid; grid-template-columns: minmax(45px,auto) minmax(0,1fr); align-items:baseline; gap:14px; padding:12px 0; }
+.activity-main {min-width:0;}
+.activity-line {font-size:14px;line-height:1.5;color:var(--ink-secondary);overflow-wrap:anywhere;}
+.activity-actor {color:var(--ink);font-weight:600;}
+.activity-card-link {color:var(--ink);text-decoration:underline;text-decoration-color:#b4bac0;text-underline-offset:3px;}
+.activity-card-link:hover {text-decoration-color:currentColor;}
+.activity-detail {margin-top:3px;color:var(--ink-secondary);font-size:13px;overflow-wrap:anywhere;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;}
+.activity-time {display:inline-flex;align-items:center;gap:5px;font-size:12px;color:var(--ink-secondary);font-variant-numeric:tabular-nums;white-space:nowrap;}
 
 /* In-Situ Document View & Tiptap Simple Markdown Editor */
 .doc-topbar-right {
