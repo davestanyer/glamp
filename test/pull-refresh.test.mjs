@@ -1,6 +1,27 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { installPullRefresh } from '../public/pull-refresh.js';
+import { installPullRefresh, observeInboxFit } from '../public/pull-refresh.js';
+
+test('short-list pan containment follows content and viewport changes, not the row count', t => {
+  const watched = new Set(), list = {};
+  let resize, fits;
+  const scroller = {
+    clientHeight: 480, scrollHeight: 480,
+    toggleAttribute(name, present) { assert.equal(name, 'data-fits'); fits = present; },
+  };
+  const old = Object.getOwnPropertyDescriptor(globalThis, 'ResizeObserver');
+  globalThis.ResizeObserver = class {
+    constructor(callback) { resize = callback; }
+    observe(target) { watched.add(target); }
+  };
+  t.after(() => { if (old) Object.defineProperty(globalThis, 'ResizeObserver', old); else delete globalThis.ResizeObserver; });
+  observeInboxFit(scroller, list);
+  assert.deepEqual(watched, new Set([scroller, list]));
+  assert.equal(fits, true);
+  scroller.scrollHeight = 481; resize(); assert.equal(fits, false);
+  scroller.clientHeight = 481; resize(); assert.equal(fits, true);
+  scroller.clientHeight = scroller.scrollHeight = 0; resize(); assert.equal(fits, false);
+});
 
 const finger = (y, x=20, identifier=0) => ({ clientY:y, clientX:x, identifier });
 function surface() {

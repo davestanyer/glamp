@@ -1,3 +1,13 @@
+// Set touch-action before a drag begins. Observe both ends of the comparison:
+// filtering changes the row height; rotation and Safari's bars change the viewport.
+export function observeInboxFit(scroller, list) {
+  const sync = () => scroller.toggleAttribute('data-fits', scroller.clientHeight > 0 && scroller.scrollHeight <= scroller.clientHeight);
+  const observer = new ResizeObserver(sync);
+  observer.observe(scroller);
+  observer.observe(list);
+  sync();
+}
+
 // Intercept only a one-finger, downward pull that starts at the top of the
 // scroll surface. Everything else (taps, normal scrolling, pinch) stays native.
 export function installPullRefresh(scroller, { enabled, paint, refresh }) {

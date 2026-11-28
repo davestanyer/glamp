@@ -50,7 +50,21 @@ body { background: white; font: 400 15px/1.5 var(--sans); }
 #mail-list { list-style:none; margin:0; padding:0; }
 #pull-indicator { display:none; }
 @media(max-width:819px) {
-  #inbox-scroll { overscroll-behavior-y:none; }
+  /* Safari's 100vh body can be taller than the visible 100dvh shell. While
+     the Inbox list is showing, only its queue may scroll, not the page/tabs. */
+  :is(html, body, .mail-main):has(#workspace:not([hidden]) > #inbox-view:not([hidden], .show-letter)) {
+    overflow:hidden;
+    overscroll-behavior-y:none;
+  }
+  body:has(#workspace:not([hidden]) > #inbox-view:not([hidden], .show-letter)) {
+    position:fixed;
+    inset:0;
+    min-height:0;
+  }
+  #inbox-scroll { min-height:0; overscroll-behavior-y:none; }
+  /* No native vertical pan to hand off to Safari for an empty/short queue.
+     Keep taps, horizontal gestures, pinch zoom and our pull-to-refresh. */
+  #inbox-scroll[data-fits] { touch-action:pan-x pinch-zoom; }
   #pull-indicator:not([hidden]) { display:grid; place-items:center; flex:none; height:var(--pull-height,32px); overflow:hidden; color:var(--muted); pointer-events:none; }
   #pull-indicator .icon { width:17px; height:17px; transform:rotate(var(--pull-angle,0deg)); }
   #pull-indicator[data-phase="ready"], #pull-indicator[data-phase="refreshing"] { color:var(--ink); }

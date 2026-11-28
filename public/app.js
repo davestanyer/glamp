@@ -1,6 +1,6 @@
 import { newestFirst, messageRow, letterContents, unreadVersion, isMailUnread } from './mailroom.js';
 import { enablePush } from './push.js';
-import { installPullRefresh } from './pull-refresh.js';
+import { installPullRefresh, observeInboxFit } from './pull-refresh.js';
 import { deadlineMonth, monthStart, shiftDay } from './calendar.js';
 import { createMarkdownEditor, safeHref } from './vendor/editor.js';
 
@@ -3063,6 +3063,7 @@ function showEditor(card) {
   });
 }
 const phoneInbox = matchMedia('(max-width:819px)');
+observeInboxFit($('inbox-scroll'), $('mail-list'));
 installPullRefresh($('inbox-scroll'), {
   enabled: () => phoneInbox.matches && state.owner && state.view === 'inbox' && !mail.opened &&
     !$('workspace').hidden && !dialog.open && !$('account').open && (state.loaded || !!state.loadError),
