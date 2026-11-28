@@ -144,3 +144,28 @@ body { background: white; font: 400 15px/1.5 var(--sans); }
   .mail-letter h2#letter-title { font-size:24px; }
   .notice { bottom:calc(68px + env(safe-area-inset-bottom,0px)); }
 }
+
+.mail-gallery .image-zoom { width:fit-content; max-width:100%; }
+/* Only the open image stage takes over pinch/pan; normal page zoom and
+   scrolling stay native everywhere else, including the gallery thumbnails. */
+#photo-viewer {
+  position:fixed; inset:0; margin:0; width:100%; max-width:none; height:100vh; height:100dvh; max-height:none;
+  padding:env(safe-area-inset-top,0px) env(safe-area-inset-right,0px) env(safe-area-inset-bottom,0px) env(safe-area-inset-left,0px);
+  background:#141517; color:#f4f5f6; border:0; border-radius:0; overflow:hidden; box-shadow:none;
+}
+#photo-viewer[open] { display:grid; grid-template-rows:auto minmax(0,1fr) auto; }
+#photo-viewer::backdrop { background:#141517; }
+.photo-bar,.photo-tools { display:flex; align-items:center; justify-content:space-between; gap:10px; padding:4px 12px; min-width:0; }
+#photo-caption { font-size:14px; overflow:hidden; white-space:nowrap; text-overflow:ellipsis; }
+#photo-viewer button { min-width:44px; min-height:44px; flex:none; padding:0 10px; border:0; border-radius:8px; background:transparent; color:inherit; font:inherit; touch-action:manipulation; }
+#photo-viewer button:enabled:hover { background:#303135; }
+#photo-viewer button:disabled { color:#999; }
+#photo-viewer button:focus-visible { outline:2px solid white; outline-offset:-3px; }
+#photo-stage { position:relative; min-height:0; overflow:hidden; touch-action:none; overscroll-behavior:none; user-select:none; -webkit-user-select:none; background:#0b0c0d; }
+#photo-stage.magnified { cursor:grab; }
+#photo-stage.magnified:active { cursor:grabbing; }
+#photo-full { position:absolute; left:50%; top:50%; max-width:none; max-height:none; pointer-events:none; -webkit-touch-callout:none; }
+#photo-status:not(:empty) { position:absolute; left:50%; top:50%; transform:translate(-50%,-50%); text-align:center; font-size:14px; }
+#photo-hint { font-size:12px; color:#c6c8cc; }
+.photo-tools [role=group] { display:flex; flex:none; align-items:center; }
+#photo-viewer :is(#photo-plus,#photo-minus) { font-size:20px; }

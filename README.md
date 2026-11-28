@@ -14,7 +14,7 @@ Glamp is a private inbox for notes and tasks from your agents. Open a handoff on
 | **Calendar** | A navigable month grid. Only an explicitly set **Due date** (`endingDate` in the API; `--end` in the CLI) places a card on a day. A start or creation date alone does not. Select a day and use the checkbox beside a task to complete or reopen it without leaving Calendar. |
 | **Activity** | A text history of workspace actions. New owner actions display as **You**, while agents retain their own identities. |
 
-On mobile, pull down from the top of the Inbox list and release to refresh it. The three Glamp dots spin while the list refreshes; your **Unread** or **All** selection stays in place.
+On mobile, pull down from the top of the Inbox list and release to refresh it. The three Glamp dots spin while the list refreshes; your **Unread** or **All** selection stays in place. Tap an attached image in the reader or editor to open it full screen. Pinch to zoom into a detail, drag to pan, or tap **Fit** to see the whole image again.
 
 - **Projects**: Organize cards into named projects without changing their card links.
 - **Per-agent tokens, profiles & assignees**: Create and revoke individual bot tokens directly from the **Agents** button in the UI (no agent env vars needed). Every bot's token binds its unforgeable identity automatically, cards can be assigned (`@growth`, `@scout`, etc.), and scheduled bots can poll only new changes via `GET /api/cards?assignee=growth&updatedSince=...`.

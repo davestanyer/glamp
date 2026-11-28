@@ -1,11 +1,13 @@
 import { activityActorLabel, newestFirst, messageRow, letterContents, unreadVersion, isMailUnread } from './mailroom.js';
 import { enablePush } from './push.js';
+import { installPhotoViewer } from './photo-viewer.js';
 import { installPullRefresh, observeInboxFit } from './pull-refresh.js';
 import { deadlineMonth, monthStart, shiftDay } from './calendar.js';
 import { createMarkdownEditor, safeHref } from './vendor/editor.js';
 
 const $ = (id) => document.getElementById(id);
 const dialog = $('dialog');
+const photoViewer = installPhotoViewer($('photo-viewer'));
 const statuses = { open: 'Ongoing', review: 'Review', done: 'Done' };
 const views = { inbox: 'Inbox', calendar: 'Calendar', activity: 'Activity', archive: 'Archive' };
 const state = {
@@ -359,6 +361,7 @@ function syncFilterChips() {
 
 function lock(reason = '') {
   ++state.epoch;
+  photoViewer.close();
   calendarWrites.clear();
   ++authVersion;
   ++listVersion;
@@ -827,6 +830,13 @@ $('mail-list').addEventListener('keydown', e => {
 $('inbox-view').addEventListener('keydown', e => {
   if (e.key === 'Escape' && mail.opened) { e.preventDefault(); backToMail(); }
 });
+function imageZoomButton(img, url) {
+  const trigger = button('', () => photoViewer.open(url, img.alt, trigger), 'image-zoom');
+  trigger.setAttribute('aria-label', `Enlarge ${img.alt}`);
+  trigger.setAttribute('aria-haspopup', 'dialog');
+  trigger.append(img);
+  return trigger;
+}
 function letterGallery(card) {
   const key = `${card.id}:${card.updatedAt}`;
   if (mail.galleryKey === key && mail.gallery) return mail.gallery;
@@ -842,7 +852,7 @@ function letterGallery(card) {
       img.loading = 'lazy';
       img.alt = item.caption || item.name || 'Card attachment';
       img.src = url;
-      figure.append(img);
+      figure.append(imageZoomButton(img, url));
       if (item.caption) figure.append(node('figcaption', '', item.caption));
       gallery.append(figure);
     }
@@ -1296,7 +1306,7 @@ async function syncLocation(explicit = false) {
     selectLetter(card, { explicit, url: false });
   } else openCard(id);
 }
-window.addEventListener('popstate', () => syncLocation());
+window.addEventListener('popstate', () => { photoViewer.close(); syncLocation(); });
 async function followCard(id) {
   if (!state.owner) return;
   if (dialog.open) closeDialog();
@@ -2532,17 +2542,7 @@ function topImageSection(card, version) {
           }
         });
         img.src = url;
-        const zoom = button(
-          '',
-          () => {
-            const large = figure.classList.toggle('large-image');
-            zoom.setAttribute('aria-pressed', String(large));
-          },
-          'image-zoom',
-        );
-        zoom.setAttribute('aria-label', `Enlarge ${item.caption || item.name || 'image'}`);
-        zoom.setAttribute('aria-pressed', 'false');
-        zoom.append(img);
+        const zoom = imageZoomButton(img, url);
 
         const capBar = node('figcaption', 'doc-caption-bar');
         const capText = node(
@@ -2582,6 +2582,7 @@ function topImageSection(card, version) {
                   capText.className = `doc-caption-text${updated.caption ? '' : ' fallback'}`;
                   editCapBtn.textContent = updated.caption ? 'Edit caption' : 'Add caption';
                   img.alt = updated.caption || item.name || 'Card attachment';
+                  zoom.setAttribute('aria-label', `Enlarge ${img.alt}`);
                   form.remove();
                   sheetMessage('Caption saved.');
                 }

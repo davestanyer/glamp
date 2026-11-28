@@ -288,6 +288,24 @@
       <p id="dialog-message" role="status" class="dialog-message"></p>
     </dialog>
 
+    <dialog id="photo-viewer" aria-label="Image viewer" aria-describedby="photo-hint">
+      <header class="photo-bar">
+        <span id="photo-caption"></span>
+        <button id="photo-close" type="button" autofocus>Close</button>
+      </header>
+      <div id="photo-stage">
+        <img id="photo-full" alt="" draggable="false" />
+        <span id="photo-status" role="status"></span>
+      </div>
+      <footer class="photo-tools">
+        <span id="photo-hint">Pinch to zoom · Drag to explore</span>
+        <div role="group" aria-label="Image zoom">
+          <button id="photo-minus" type="button" aria-label="Zoom out">−</button>
+          <button id="photo-fit" type="button" aria-label="Fit image to screen">Fit</button>
+          <button id="photo-plus" type="button" aria-label="Zoom in">+</button>
+        </div>
+      </footer>
+    </dialog>
     <div id="notice" class="notice" role="status" aria-live="polite" aria-atomic="true"></div>
   </body>
 </html>
