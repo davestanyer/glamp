@@ -37,6 +37,12 @@ test('private workspace: agent submits a plan; owner reviews it; agent sees Done
   const cookie = session.headers.get('set-cookie').split(';')[0];
   assert.match(session.headers.get('set-cookie'), /httponly/i);
   assert.deepEqual(await (await req('/api/session','GET',undefined,{cookie})).json(), {authenticated:true,owner:true});
+  // A per-agent token can learn its own bound name; a legacy hash token has none.
+  const minted = await req('/api/agents/tokens','POST',{name:'scout'},{cookie});
+  assert.equal(minted.status, 201);
+  const scout = {authorization:`Bearer ${(await minted.json()).token}`};
+  assert.deepEqual(await (await req('/api/session','GET',undefined,scout)).json(), {authenticated:true,owner:false,agent:'scout'});
+  assert.deepEqual(await (await req('/api/session','GET',undefined,auth)).json(), {authenticated:true,owner:false});
   assert.equal((await req('/api/push/anything','GET',undefined,auth)).status, 403);
   const created = await req('/api/cards','POST',{title:'Review my plan',body:'A shared Markdown note.',isTask:true,startingDate:'2027-01-18',status:'review'},auth);
   assert.equal(created.status,201);

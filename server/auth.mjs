@@ -57,7 +57,7 @@ export function guardOrigin(req, res, next) {
 }
 
 export const sessions = express.Router();
-sessions.get('/', (req, res) => res.json({authenticated: Boolean(req.role), owner: req.role === 'owner'}));
+sessions.get('/', (req, res) => res.json({authenticated: Boolean(req.role), owner: req.role === 'owner', ...(req.agentName && {agent: req.agentName})}));
 sessions.post('/', (req, res) => {
   if (!ownerKey()) return res.status(503).json({error:'Workspace owner sign-in has not been configured.'});
   const token = req.body?.token;
