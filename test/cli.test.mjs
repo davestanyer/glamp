@@ -223,6 +223,65 @@ for (const args of [['images', id], ['images', 'list', id]]) {
   });
 }
 
+const comment = { id: '9b2f6c1e-5d0a-4a7e-8f3b-2c1d0e9f8a7b', cardId: id, author: 'scout', body: 'Go ahead.', createdAt: '2026-01-03T00:00:00Z' };
+
+test('put and update send assignee and project; none clears them', async t => {
+  const put = await exchange(t, ['put', file, '--assignee', '@Owner', '--project', 'Launch Plan', '--json'],
+    'POST', '/api/cards', { card });
+  assert.deepEqual(jsonBody(put.req), { assignee: 'Owner', project: 'Launch Plan', body: markdown, title: 'Field notes' });
+  const update = await exchange(t, ['update', id, '--assignee', 'none', '--project', 'none', '--json'], 'PATCH', cardPath, { card });
+  assert.deepEqual(jsonBody(update.req), { assignee: null, project: null });
+});
+
+test('list filters become query parameters', async t => {
+  const since = '2026-11-25T18:00:00Z';
+  const { req } = await exchange(t, ['list', '--assignee', 'scout', '--project', 'R&D', '--since', since, '--archived', 'all', '--json'],
+    'GET', '/api/cards', { cards: [card] });
+  const params = new URL(req.url, 'http://x').searchParams;
+  assert.deepEqual(Object.fromEntries(params), { assignee: 'scout', project: 'R&D', updatedSince: since, archived: 'all' });
+});
+
+test('whoami reports the name bound to the token', async t => {
+  const { stdout } = await exchange(t, ['whoami'], 'GET', '/api/session', { authenticated: true, owner: false, agent: 'scout' });
+  assert.equal(stdout.trim(), 'scout');
+});
+
+test('comment posts trimmed text or a Markdown file; comments lists the thread', async t => {
+  const text = await exchange(t, ['comment', id, '--text', '  Go ahead.  ', '--json'], 'POST', `${cardPath}/comments`, { comment });
+  assert.deepEqual(jsonBody(text.req), { body: 'Go ahead.' });
+  const fromFile = await exchange(t, ['comment', id, file, '--json'], 'POST', `${cardPath}/comments`, { comment });
+  assert.deepEqual(jsonBody(fromFile.req), { body: markdown.trim() });
+  const { stdout } = await exchange(t, ['comments', id], 'GET', `${cardPath}/comments`, { comments: [comment] });
+  assert.ok(stdout.includes('scout') && stdout.includes('Go ahead.'));
+});
+
+test('inbox merges assigned and authored cards, skips done ones, and passes filters', async t => {
+  const other = '6ba7b810-9dad-41d1-80b4-00c04fd430c8', finished = '6ba7b811-9dad-41d1-80b4-00c04fd430c8';
+  const mine = { ...card, assignee: 'Owner', author: 'scout', commentCount: 2 };
+  const api = await service(t, req => {
+    const url = new URL(req.url, 'http://x');
+    if (url.pathname === '/api/session') return { json: { authenticated: true, owner: false, agent: 'scout' } };
+    return { json: { cards: url.searchParams.has('assignee')
+      ? [{ ...card, id: other, assignee: 'scout', updatedAt: '2026-01-05T00:00:00Z' }, { ...card, id: finished, status: 'done' }]
+      : [mine, { ...card, id: other, assignee: 'scout', updatedAt: '2026-01-05T00:00:00Z' }] } };
+  });
+  const result = await run(['inbox', '--project', 'Launch Plan', '--json'], api.env);
+  assert.equal(result.code, 0, result.stderr);
+  const out = JSON.parse(result.stdout);
+  assert.equal(out.agent, 'scout');
+  assert.deepEqual(out.cards.map(c => c.id), [other, id]);
+  const lists = api.requests.slice(1).map(r => Object.fromEntries(new URL(r.url, 'http://x').searchParams));
+  assert.deepEqual(lists, [{ project: 'Launch Plan', assignee: 'scout' }, { project: 'Launch Plan', author: 'scout' }]);
+  const human = await run(['inbox'], api.env);
+  assert.ok(human.stdout.includes('2 comments') && human.stdout.includes(card.title));
+});
+
+test('inbox needs a named token', async t => {
+  const api = await service(t, () => ({ json: { authenticated: true, owner: false } }));
+  failed(await run(['inbox', '--json'], api.env));
+  assert.equal(api.requests.length, 1);
+});
+
 test('invalid commands fail locally with a JSON diagnostic on stderr', async t => {
   const api = await service(t, () => ({ json: { card } }));
   for (const args of [
@@ -232,6 +291,10 @@ test('invalid commands fail locally with a JSON diagnostic on stderr', async t =
     ['update', id], ['update', id, '--bogus'], ['update', 'not-a-uuid', file],
     ['status', id], ['status', id, 'closed'], ['attach', id], ['attach', id, file],
     ['attach', id, 'missing.png'], ['images'], ['images', 'list', 'not-a-uuid'],
+    ['whoami', 'extra'], ['inbox', '--assignee', 'scout'], ['list', '--since', 'yesterday'],
+    ['list', '--archived', 'maybe'], ['list', '--title', 'x'], ['read', id, '--project', 'x'],
+    ['comment', id], ['comment', id, '--text', '   '], ['comment', id, file, '--text', 'both'],
+    ['comment', id, 'notes.txt'], ['comments'], ['put', file, '--assignee', 'x'.repeat(61)],
   ]) {
     await t.test(args.join(' '), async () => {
       const before = api.requests.length;

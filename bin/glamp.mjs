@@ -14,6 +14,10 @@ const help = `Usage: glamp [--json] <command> [arguments]
 
   help                       Show this help (offline)
   schema                     Describe the card model as JSON Schema (offline)
+  whoami                     Show the agent name bound to GLAMP_TOKEN
+  inbox                      Unfinished cards you wrote, commented on or are
+                             assigned to, with comment counts. Use it to see
+                             whether the owner has replied
   list                       List cards
   search <keywords...>       Find cards matching a query
   read <id>                  Read a full card, including its Markdown body
@@ -22,6 +26,9 @@ const help = `Usage: glamp [--json] <command> [arguments]
                              Patch only the body and/or options supplied
   status <id> open|review|done
                              Change only the status
+  comment <id> <file.md>     Add a comment from a Markdown file
+  comment <id> --text TEXT   Add a short comment
+  comments <id>              List the comments on a card
   attach <id> <image>        Attach a PNG, JPEG or WebP file
   images [list] <id>         List images on a card
 
@@ -31,6 +38,14 @@ Card options (put/update):
   --task | --no-task         Mark as a task or a note (default: note)
   --start YYYY-MM-DD         Starting date; use none to clear
   --end YYYY-MM-DD           Ending date; use none to clear
+  --assignee NAME            Agent name or Owner; use none to clear
+  --project NAME             Project name; use none to clear
+
+Filters (list/search/inbox):
+  --project NAME             Only cards in this project
+  --since ISO-8601           Only cards updated or commented on after this time
+  --assignee NAME            Only cards assigned to NAME (list/search)
+  --archived false|true|all  Default false (list/search)
 
 Set GLAMP_TOKEN in your environment, not in command arguments. GLAMP_URL
 (default http://localhost:3000) must use HTTPS except on loopback.
@@ -39,6 +54,7 @@ value to stdout; errors write {"error":"..."} to stderr and exit nonzero.`;
 
 const dateField = { type: ['string', 'null'], format: 'date' };
 const timestamp = { type: 'string', format: 'date-time', readOnly: true };
+const name = { type: ['string', 'null'], maxLength: 60 };
 const properties = {
   id: { type: 'string', format: 'uuid', readOnly: true },
   title: { type: 'string', minLength: 1, maxLength: 200 },
@@ -46,6 +62,8 @@ const properties = {
   status: { type: 'string', enum: statuses, default: 'open' },
   isTask: { type: 'boolean', default: false },
   startingDate: dateField, endingDate: dateField,
+  author: { ...name, readOnly: true }, assignee: name, project: name,
+  archived: { type: 'boolean', default: false },
   createdAt: timestamp, updatedAt: timestamp,
 };
 const schema = {
@@ -64,18 +82,25 @@ function requireArgs(ok) {
 const cardOptions = {
   title: { type: 'string' }, status: { type: 'string' }, task: { type: 'boolean' },
   'no-task': { type: 'boolean' }, start: { type: 'string' }, end: { type: 'string' },
+  assignee: { type: 'string' }, project: { type: 'string' },
+};
+const otherOptions = { since: { type: 'string' }, archived: { type: 'string' }, text: { type: 'string' } };
+const listFilters = ['assignee', 'project', 'since', 'archived'];
+const allowedOptions = {
+  put: Object.keys(cardOptions), update: Object.keys(cardOptions),
+  list: listFilters, search: listFilters, inbox: ['project', 'since'], comment: ['text'],
 };
 function parse(argv) {
   let parsed;
   try {
     parsed = parseArgs({ args: argv, allowPositionals: true, options: {
-      json: { type: 'boolean' }, help: { type: 'boolean', short: 'h' }, ...cardOptions,
+      json: { type: 'boolean' }, help: { type: 'boolean', short: 'h' }, ...cardOptions, ...otherOptions,
     } });
   } catch { fail('Invalid option or missing option value. See glamp help.'); }
   const { help: showHelp, json, ...options } = parsed.values;
-  const [name = 'help', ...args] = parsed.positionals;
-  const command = showHelp ? 'help' : name;
-  requireArgs(showHelp || command === 'put' || command === 'update' || !Object.keys(options).length);
+  const [first = 'help', ...args] = parsed.positionals;
+  const command = showHelp ? 'help' : first;
+  requireArgs(showHelp || Object.keys(options).every(key => allowedOptions[command]?.includes(key)));
   return { command, args: showHelp ? [] : args, options, json };
 }
 
@@ -105,10 +130,10 @@ function localLookup(_host, { all }, cb) {
   else cb(null, '127.0.0.1', 4);
 }
 
-async function request({ base, token }, route, { method = 'GET', query, body, headers = {} } = {}) {
+async function request({ base, token }, route, { method = 'GET', params = {}, body, headers = {} } = {}) {
   const url = new URL(base);
   url.pathname = url.pathname.replace(/\/$/, '') + route;
-  if (query !== undefined) url.searchParams.set('q', query);
+  for (const [key, value] of Object.entries(params)) if (value !== undefined) url.searchParams.set(key, value);
   try {
     // Native http(s) does not follow redirects. A one-shot agent makes a
     // direct connection rather than inheriting an environment proxy agent.
@@ -150,12 +175,36 @@ function date(value) {
   }
   fail('Dates must be valid YYYY-MM-DD values (or none).');
 }
-function validateText(key, value) {
-  const { maxLength } = properties[key];
+function validateText(key, value, maxLength = properties[key].maxLength) {
   if (value.includes('\0') || !value.isWellFormed()) fail(`Invalid text in ${key}.`);
   if (value.length > 2 * maxLength || [...value].length > maxLength) {
     fail(`Card ${key} cannot exceed ${maxLength} characters.`);
   }
+}
+// Agent and project names: one line, at most 60 characters. A leading @ is optional.
+function label(key, value) {
+  const trimmed = value.trim().replace(/^@+/, '').trim();
+  if (!trimmed || /[\x00-\x1f\x7f]/.test(trimmed)) fail(`Invalid ${key}.`);
+  validateText(key, trimmed, 60);
+  return trimmed;
+}
+function filters(options) {
+  const params = {};
+  for (const key of ['assignee', 'project']) if (options[key] !== undefined) params[key] = label(key, options[key]);
+  if (options.since !== undefined) {
+    if (options.since.length > 64 || !Number.isFinite(Date.parse(options.since))) fail('--since must be an ISO-8601 timestamp.');
+    params.updatedSince = options.since.trim();
+  }
+  if (options.archived !== undefined) {
+    if (!['false', 'true', 'all'].includes(options.archived)) fail('--archived must be false, true or all.');
+    params.archived = options.archived;
+  }
+  return params;
+}
+async function agentName(conn) {
+  const session = await request(conn, '/api/session');
+  if (session?.authenticated !== true) fail('Invalid session response from Glamp API.');
+  return typeof session.agent === 'string' && session.agent ? session.agent : null;
 }
 function cardFields(options) {
   const fields = {};
@@ -171,6 +220,9 @@ function cardFields(options) {
   if (options.task || options['no-task']) fields.isTask = Boolean(options.task);
   if (options.start !== undefined) fields.startingDate = date(options.start);
   if (options.end !== undefined) fields.endingDate = date(options.end);
+  for (const key of ['assignee', 'project']) {
+    if (options[key] !== undefined) fields[key] = options[key] === 'none' ? null : label(key, options[key]);
+  }
   if (fields.startingDate && fields.endingDate && fields.startingDate > fields.endingDate) {
     fail('Starting date cannot be later than ending date.');
   }
@@ -195,7 +247,39 @@ async function run(command, args, options) {
     case 'search': {
       const query = args.join(' ').trim();
       requireArgs(command === 'list' ? !args.length : query.length > 0);
-      return request(connection(), '/api/cards', { query: query || undefined });
+      return request(connection(), '/api/cards', { params: { q: query || undefined, ...filters(options) } });
+    }
+    case 'whoami': {
+      requireArgs(!args.length);
+      return { agent: await agentName(connection()) };
+    }
+    case 'inbox': {
+      requireArgs(!args.length);
+      const conn = connection();
+      const params = filters(options);
+      const agent = await agentName(conn);
+      if (!agent) fail('This token has no agent name. Ask the owner for a per-agent token.');
+      // The author filter also matches cards this agent has commented on.
+      const found = new Map();
+      for (const key of ['assignee', 'author']) {
+        const result = await request(conn, '/api/cards', { params: { ...params, [key]: agent } });
+        if (!Array.isArray(result?.cards)) fail('Invalid list response from Glamp API.');
+        for (const card of result.cards) if (card?.status !== 'done') found.set(card.id, card);
+      }
+      const cards = [...found.values()].sort((a, b) => String(b.updatedAt).localeCompare(String(a.updatedAt)));
+      return { agent, cards };
+    }
+    case 'comments':
+      requireArgs(args.length === 1);
+      return request(connection(), `${cardPath(id)}/comments`);
+    case 'comment': {
+      requireArgs(args.length === (options.text === undefined ? 2 : 1));
+      const route = `${cardPath(id)}/comments`;
+      if (file !== undefined && extname(file).toLowerCase() !== '.md') fail('Expected a Markdown (.md) input file.');
+      const body = (options.text ?? await contents(file, 'utf8')).trim();
+      if (!body) fail('Comment cannot be blank.');
+      validateText('comment', body, 10_000);
+      return request(connection(), route, sendJson('POST', { body }));
     }
     case 'read':
       requireArgs(args.length === 1);
@@ -240,14 +324,24 @@ async function run(command, args, options) {
 function format(command, result, json) {
   // Validate the envelope even in --json mode: a proxy's JSON error delivered
   // with HTTP 200 must not look like a successful card read or write.
-  if (['list', 'search', 'images'].includes(command)) {
-    if (!Array.isArray(result?.[command === 'images' ? 'images' : 'cards'])) fail('Invalid list response from Glamp API.');
-  } else if (['read', 'put', 'update', 'status', 'attach'].includes(command)) {
-    const item = result?.[command === 'attach' ? 'image' : 'card'];
+  if (['list', 'search', 'inbox', 'images', 'comments'].includes(command)) {
+    const key = ['images', 'comments'].includes(command) ? command : 'cards';
+    if (!Array.isArray(result?.[key])) fail('Invalid list response from Glamp API.');
+  } else if (['read', 'put', 'update', 'status', 'attach', 'comment'].includes(command)) {
+    const item = result?.[{ attach: 'image', comment: 'comment' }[command] ?? 'card'];
     if (!item || typeof item !== 'object' || Array.isArray(item)) fail('Invalid object response from Glamp API.');
   }
   if (json || ['schema', 'images', 'attach'].includes(command)) return JSON.stringify(result, null, json ? 0 : 2);
   if (command === 'help') return result.help;
+  if (command === 'whoami') return result.agent ?? 'Agent (this token has no bound name)';
+  if (command === 'comment') return `Comment added by ${result.comment.author}.`;
+  if (command === 'comments') {
+    return result.comments.map(c => `${c.author} · ${c.createdAt}\n${c.body}`).join('\n\n') || 'No comments.';
+  }
+  if (command === 'inbox') {
+    return result.cards.map(c => [c.id, c.status, `@${c.assignee ?? '-'}`, `${c.commentCount ?? 0} comments`,
+      c.updatedAt, c.title].join('\t')).join('\n') || 'Nothing open.';
+  }
   if (result.cards) return result.cards.map(c => `${c.id}\t${c.status}\t${c.title}`).join('\n') || 'No cards.';
   const c = result.card;
   const meta = [c.id, c.status, c.isTask && 'task', c.startingDate && `start ${c.startingDate}`, c.endingDate && `end ${c.endingDate}`];
